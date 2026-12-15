@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <link rel="icon" href="data:,">
+    <title>SkyDive · Robot interface</title>
+    <link rel="stylesheet" href="/web/style.css">
+    <script src="/web/app.js" type="module"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap header">
+        <h1>
+          <svg viewBox="0 0 36 36" aria-hidden="true">
+            <path d="M1 8 18 16 35 8 30 18 18 24 6 18Z"/>
+            <path opacity=".65" d="M7 22 18 27 29 22 18 34Z"/>
+            <path d="M12 8 18 2 24 8 18 11Z"/>
+          </svg>
+          SkyDive
+        </h1>
+        <span id="robot-name"></span>
+        <span id="mode" role="status">Connecting…</span>
+        <button id="reset" hidden><i data-icon="reset"></i><span>Reset</span></button>
+        <button id="halt"><i data-icon="stop"></i>Stop all <kbd>Esc</kbd></button>
+      </div>
+    </header>
+
+    <main class="wrap">
+      <section id="cameras" aria-label="Camera views" hidden>
+        <nav id="pages" aria-label="Camera pages" hidden>
+          <button id="prev" aria-label="Previous cameras"><i data-icon="left"></i></button>
+          <output></output>
+          <button id="next" aria-label="Next cameras"><i data-icon="right"></i></button>
+        </nav>
+        <div class="views"></div>
+      </section>
+      <div id="arms"></div>
+      <footer>
+        <span><strong>Click</strong> to step · <strong>Hold</strong> to repeat · <strong>Esc</strong> stops all arms</span>
+        <span>Target above measured · <strong class="limit">Red</strong> marks a limit</span>
+      </footer>
+      <div id="notice" role="alert" hidden></div>
+    </main>
+
+    <dialog aria-labelledby="view-title">
+      <div>
+        <strong id="view-title"></strong>
+        <div class="tabs" id="image-modes" role="group" aria-label="Camera display" hidden>
+          <button data-mode="rgb">RGB</button>
+          <button data-mode="pair">RGB + depth</button>
+          <button data-mode="depth">Depth</button>
+        </div>
+        <button id="close" autofocus>Close <i data-icon="close"></i></button>
+      </div>
+      <canvas id="enlarged" aria-label="Enlarged camera view"></canvas>
+      <section id="probe" hidden aria-label="Depth comparison">
+        <div id="paired">
+          <canvas id="probe-rgb" aria-label="Probe RGB image"></canvas>
+          <canvas id="probe-depth" aria-label="Probe aligned depth map"></canvas>
+        </div>
+        <div class="probe-line">
+          <span id="hint"></span>
+          <span class="key">Near <i></i> Far · Black = no reading</span>
+        </div>
+        <div class="readings">
+          <div>Point A<output id="a">—</output></div>
+          <div>Point B<output id="b">—</output></div>
+          <div>B − A<output id="delta">—</output></div>
+          <button id="clear">Clear points</button>
+        </div>
+        <p>Depth is measured along the camera axis. Markers stay on the selected pixels as the scene moves.</p>
+      </section>
+    </dialog>
+
+    <template id="camera">
+      <button class="camera waiting">
+        <img alt="" draggable="false">
+        <span class="cam-label"><i data-icon="camera"></i><span></span></span>
+        <span class="expand"><i data-icon="expand"></i></span>
+        <span class="fps"></span>
+      </button>
+    </template>
+
+    <template id="panel">
+      <section class="panel">
+        <div class="armbar">
+          <h2><i data-icon="arm"></i><span></span></h2>
+          <div class="tabs modes" role="group"></div>
+          <button class="reset" hidden><i data-icon="reset"></i>Reset</button>
+          <button class="stop"><i data-icon="stop"></i>Stop</button>
+        </div>
+        <div class="content">
+          <div class="toolbar">
+            <span class="small">Step</span>
+            <div class="tabs presets" role="group"></div>
+            <span class="units"></span>
+            <label class="toggle"><input type="checkbox">Free angle</label>
+          </div>
+          <div class="cartesian">
+            <div>
+              <h3>Position <span>XYZ</span></h3>
+              <div class="pad">
+                <span class="origin"><i data-icon="origin"></i></span>
+                <span class="z"><i data-icon="z"></i>Z</span>
+              </div>
+            </div>
+            <div>
+              <h3>Rotation <span>Target / measured</span></h3>
+              <div class="rotations"></div>
+            </div>
+          </div>
+          <div class="joints">
+            <h3>Joint angles <span>Target / measured</span></h3>
+            <div class="joint-grid"></div>
+          </div>
+          <div class="gripper">
+            <strong><i data-icon="grip"></i> Gripper</strong>
+            <div class="track"><div></div></div>
+          </div>
+        </div>
+        <div class="status">
+          <i data-icon="activity"></i>
+          <span role="status"></span>
+          <span class="limit" hidden></span>
+          <output></output>
+        </div>
+      </section>
+    </template>
+  </body>
+</html>

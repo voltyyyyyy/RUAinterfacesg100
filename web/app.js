@@ -1,0 +1,417 @@
+import { Cameras } from './cameras.js';
+
+const paths = {
+  reset: 'M3 4v6h6 M3.5 10A9 9 0 1 1 5 18',
+  stop: 'M4 6Q4 4 6 4H18Q20 4 20 6V18Q20 20 18 20H6Q4 20 4 18Z',
+  camera: 'M5 6h9q2 0 2 2v8q0 2-2 2H5q-2 0-2-2V8q0-2 2-2Z M16 10l6-3v10l-6-3',
+  expand: 'M3 9V3h6 M15 3h6v6 M21 15v6h-6 M9 21H3v-6',
+  arm: 'M3 21h13M5 21v-3h9v3M7 18l-2-7m5 7 1-7 M5 10a3 3 0 1 1 6 0 3 3 0 1 1-6 0M8 7l7-4a2.5 2.5 0 0 1 3 4l-7 5M18 7l2 4M17 13l3-2 3 2M17 13v3m6-3v3',
+  grip: 'M5 3v6l4 4v3h6v-3l4-4V3M9 3v5l3 3 3-3V3 M9 16v4h6v-4',
+  plus: 'M5 12h14 M12 5v14',
+  minus: 'M5 12h14',
+  left: 'M20 12H4m7-7-7 7 7 7',
+  right: 'M4 12h16m-7-7 7 7-7 7',
+  forward: 'M12 20V4m-7 7 7-7 7 7',
+  back: 'M12 4v16m-7-7 7 7 7-7',
+  up: 'M5 13l7-7 7 7M5 19l7-7 7 7',
+  down: 'M5 5l7 7 7-7M5 11l7 7 7-7',
+  origin: 'M12 4a8 8 0 1 0 .01 0M12 1v6m0 10v6M1 12h6m10 0h6M10 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
+  z: 'M12 2v20M8 6l4-4 4 4 M8 18l4 4 4-4',
+  activity: 'M2 12h5l3-8 5 16 3-8h4',
+  close: 'M5 5l14 14M5 19 19 5',
+};
+const $ = selector => document.querySelector(selector);
+
+function icon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const path = document.createElementNS(svg.namespaceURI, 'path');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  path.setAttribute('d', paths[name]);
+  svg.append(path);
+  return svg;
+}
+
+function populateIcons(root) {
+  for (const marker of root.querySelectorAll('[data-icon]')) marker.replaceWith(icon(marker.dataset.icon));
+}
+
+function element(tag, className, text = '') {
+  const node = document.createElement(tag);
+  node.className = className;
+  node.textContent = text;
+  return node;
+}
+
+async function api(path, data) {
+  const options = { cache: 'no-store', signal: AbortSignal.timeout(data ? 3000 : 1400) };
+  if (data) {
+    Object.assign(options, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+      keepalive: path === 'stop',
+    });
+  }
+  const response = await fetch('/api/' + path, options);
+  const result = await response.json();
+  if (!response.ok) throw Error(typeof result.detail === 'string' ? result.detail : 'Command rejected');
+  return result;
+}
+
+let noticeTimer;
+function notify(error) {
+  const notice = $('#notice');
+  notice.textContent = error.message || String(error);
+  notice.hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { notice.hidden = true; }, 4000);
+}
+
+// One outstanding gesture per arm. Keep a hold token scoped to this press so a
+// late pointer release can never stop a subsequent hold or the other arm.
+function gestures(arm, timeout) {
+  let press;
+  const renewDelay = Math.min(120, timeout / 4);
+
+  async function stopHold(hold_id) {
+    try {
+      await api('stop', { arm, hold_id });
+    } catch (error) {
+      if (error.message !== 'Hold has ended') notify(error);
+    }
+  }
+
+  function release(click = false) {
+    if (!press) return;
+    const old = press;
+    press = null;
+    clearTimeout(old.timer);
+    old.button.classList.remove('pressing');
+    if (old.token) stopHold(old.token);
+    else if (click && !old.started) api(old.kind, old.payload).catch(notify);
+  }
+
+  async function hold(job) {
+    if (press !== job) return;
+    job.started = true;
+    try {
+      const { hold_id } = await api('hold', { kind: job.kind, ...job.payload });
+      if (press !== job) {
+        if (hold_id) await stopHold(hold_id);
+        return;
+      }
+      if (!hold_id) return release();
+      job.token = hold_id;
+      async function renew() {
+        if (press !== job) return;
+        try {
+          await api('hold', { arm, hold_id });
+          if (press === job) job.timer = setTimeout(renew, renewDelay);
+        } catch (error) {
+          if (press !== job) return;
+          release();
+          if (error.message !== 'Hold has ended') notify(error);
+        }
+      }
+      job.timer = setTimeout(renew, renewDelay);
+    } catch (error) {
+      if (press === job) {
+        release();
+        notify(error);
+      }
+    }
+  }
+
+  function bind(button, kind, args, repeat) {
+    const payload = () => ({ arm, ...args() });
+    button.oncontextmenu = e => e.preventDefault();
+    button.onpointerdown = e => {
+      if (e.button !== 0 || button.disabled || press) return;
+      button.setPointerCapture(e.pointerId);
+      button.classList.add('pressing');
+      const job = { id: e.pointerId, button, kind, payload: payload() };
+      press = job;
+      if (repeat) job.timer = setTimeout(() => hold(job), 300);
+    };
+    button.onpointerup = e => {
+      if (press?.id === e.pointerId) release(true);
+    };
+    button.onpointercancel = button.onlostpointercapture = e => {
+      if (press?.id === e.pointerId) release();
+    };
+    // Keyboard, screen reader and semantic clicks have no pointer sequence.
+    button.onclick = e => {
+      if (e.detail === 0 && !press) api(kind, payload()).catch(notify);
+    };
+    button.onkeydown = e => { if (e.repeat) e.preventDefault(); };
+  }
+  return { bind, release };
+}
+
+function choices(group, name, labels, initial, onChange) {
+  group.setAttribute('aria-label', name);
+  const buttons = labels.map(label => {
+    const button = element('button', '', label);
+    button.setAttribute('aria-label', name + ' ' + label);
+    button.onclick = () => select(label);
+    group.append(button);
+    return button;
+  });
+  function select(selected) {
+    buttons.forEach((button, i) => button.setAttribute('aria-pressed', labels[i] === selected));
+    onChange(selected);
+  }
+  select(initial);
+}
+
+const format = (n, units) => Number.isFinite(n) ? Number(n.toFixed(2)) + units : '—';
+const atLimit = (value, lower, upper) =>
+  Number.isFinite(value) && (value <= lower + 1e-6 || value >= upper - 1e-6);
+
+function readout(container, label, units, min, max) {
+  const pair = element('div', 'pair');
+  const target = element('span', 'target');
+  const measured = element('span', 'measured');
+  pair.append(target, measured);
+  pair.setAttribute('role', 'group');
+  pair.title = min === undefined ? 'Target / measured' :
+    label + ' · ' + format(min, units) + ' to ' + format(max, units);
+  container.append(pair);
+  return (goal, actual, limited = false) => {
+    target.textContent = format(goal, units);
+    measured.textContent = format(actual, units);
+    target.classList.toggle('limit', limited || atLimit(goal, min, max));
+    measured.classList.toggle('limit', atLimit(actual, min, max));
+    pair.setAttribute('aria-label', label + ' target ' + target.textContent + ', measured ' + measured.textContent);
+  };
+}
+
+function makePanel(spec, index, caps) {
+  const { id: arm, name } = spec;
+  const el = $('#panel').content.firstElementChild.cloneNode(true);
+  const q = selector => el.querySelector(selector);
+  el.dataset.arm = arm;
+  el.setAttribute('aria-label', name);
+  q('h2 span').textContent = name;
+  q('h2').title = name;
+  const input = gestures(arm, caps.hold_timeout_ms);
+  const free = q('.toggle input');
+  let cartesian = Boolean(spec.cartesian && index === 0);
+  let step = caps.presets.Normal ?? Object.values(caps.presets)[0];
+
+  function units() {
+    q('.units').textContent = (cartesian ? step.mm + ' mm · ' : '') + step.deg + '°';
+  }
+
+  function button(parent, label, kind, args, repeat = true) {
+    const b = element('button', '');
+    b.setAttribute('aria-label', name + ' ' + label);
+    b.dataset.op = kind;
+    b.disabled = true;
+    input.bind(b, kind, args, repeat);
+    parent.append(b);
+    return b;
+  }
+
+  function adjust(parent, label, kind, params, joint) {
+    const row = element('div', 'adjust');
+    const title = element('span', 'label', label);
+    title.title = label;
+    row.append(title);
+    const update = readout(row, name + ' ' + label, '°', joint?.min_deg, joint?.max_deg);
+    for (const sign of [-1, 1]) {
+      const verb = sign > 0 ? 'increase' : 'decrease';
+      const b = button(row, label + ' ' + verb, kind, () => ({ ...params, delta_deg: step.deg * sign }));
+      b.append(icon(sign > 0 ? 'plus' : 'minus'));
+      const effect = sign > 0 ? joint?.positive_label : joint?.negative_label;
+      if (effect) {
+        b.title = effect;
+        b.setAttribute('aria-description', effect);
+        const hint = effect.replace(sign > 0 ? /^[+]\s*/ : /^[−-]\s*/, '');
+        b.append(element('span', 'effect', hint));
+      }
+    }
+    parent.append(row);
+    return update;
+  }
+
+  const presetNames = Object.keys(caps.presets);
+  choices(q('.presets'), name, presetNames, presetNames.includes('Normal') ? 'Normal' : presetNames[0],
+    selected => {
+      input.release();
+      step = caps.presets[selected];
+      units();
+    });
+  for (const b of el.querySelectorAll('.presets button')) {
+    const p = caps.presets[b.textContent];
+    b.title = [p.deg + '°', spec.cartesian && p.mm + ' mm', spec.gripper && p.grip + '% gripper']
+      .filter(Boolean).join(' · ');
+  }
+
+  const joints = spec.joints.map((joint, i) =>
+    adjust(q('.joint-grid'), joint.name, 'joint', { joint: i + 1 }, joint));
+  q('.joint-grid').style.setProperty('--rows', Math.ceil(joints.length / 2));
+  q('.joint-grid').classList.toggle('wide-names', spec.joints.some(j => j.name.length > 6));
+
+  const rotations = [];
+  if (spec.cartesian) {
+    choices(q('.modes'), name, ['Cartesian', 'Joints'], cartesian ? 'Cartesian' : 'Joints', mode => {
+      input.release();
+      cartesian = mode === 'Cartesian';
+      q('.cartesian').hidden = q('.toggle').hidden = !cartesian;
+      q('.joints').hidden = cartesian;
+      units();
+    });
+    free.setAttribute('aria-label', name + ' free angle');
+    free.onchange = () => input.release();
+    for (const label of ['Forward', 'Back', 'Left', 'Right', 'Up', 'Down']) {
+      const direction = label.toLowerCase();
+      const b = button(q('.pad'), 'move ' + label, 'move', () => ({
+        direction, distance_mm: step.mm, free_angle: free.checked,
+      }));
+      b.className = direction;
+      b.append(icon(direction), label);
+    }
+    for (const axis of ['Roll', 'Pitch', 'Yaw']) {
+      rotations.push(adjust(q('.rotations'), axis, 'move', { direction: axis.toLowerCase() }));
+    }
+  } else {
+    q('.modes').remove();
+    q('.toggle').remove();
+    q('.cartesian').remove();
+  }
+
+  let grip;
+  if (spec.gripper) {
+    const row = q('.gripper');
+    grip = readout(row, name + ' gripper', '%', 0, 100);
+    for (const sign of [-1, 1]) {
+      const label = sign > 0 ? 'Gripper increase' : 'Gripper decrease';
+      const b = button(row, label, 'gripper', () => ({ delta_pct: step.grip * sign }));
+      b.className = 'sign';
+      b.append(icon(sign > 0 ? 'plus' : 'minus'));
+    }
+    for (const label of ['Open', 'Close']) {
+      button(row, label + ' gripper', 'gripper',
+        () => ({ position_pct: label === 'Open' ? 100 : 0 }), false).textContent = label;
+    }
+  } else {
+    q('.gripper').remove();
+  }
+
+  for (const action of ['reset', 'stop']) {
+    const b = q('.' + action);
+    b.setAttribute('aria-label', (action === 'reset' ? 'Reset ' : 'Stop ') + name);
+    b.onclick = () => {
+      input.release();
+      api(action, { arm }).catch(notify);
+    };
+  }
+  q('.reset').hidden = !caps.reset || caps.arms.length === 1;
+  populateIcons(el);
+  $('#arms').append(el);
+
+  const controls = el.querySelectorAll('[data-op]');
+  function update(state = {}) {
+    if (!state.ready) input.release();
+    controls.forEach(b => { b.disabled = !state.ready; });
+    q('.reset').disabled = !state.ready || Boolean(state.busy);
+    const { target, measured } = state;
+    const blocked = new Set([...(state.limit_joints ?? []), ...(state.blocked_joints ?? [])]);
+    joints.forEach((render, i) => render(
+      target?.joints_deg[i], measured?.joints_deg[i], blocked.has(i + 1)));
+    const limit = q('.status .limit');
+    limit.hidden = !blocked.size;
+    limit.textContent = Array.from(blocked, n => spec.joints[n - 1]?.name).join(', ') + ' limit';
+    limit.title = limit.textContent;
+    rotations.forEach((render, i) => render(
+      target?.cartesian?.rpy_deg[i], measured?.cartesian?.rpy_deg[i] ?? state.rpy_deg?.[i]));
+    if (grip) {
+      grip(target?.gripper_pct, measured?.gripper_pct, !!state.grip_limit);
+      const bar = q('.track div');
+      bar.style.width = Math.max(0, Math.min(target?.gripper_pct ?? 0, 100)) + '%';
+      bar.classList.toggle('limit', !!state.grip_limit);
+    }
+    const status = q('[role="status"]');
+    const activity = state.holding ? 'Holding' : state.busy ? 'Moving' : '';
+    const message = state.reason || activity || state.message || (state.ready ? 'Ready' : 'Unavailable');
+    if (message !== status.textContent) status.title = status.textContent = message;
+    const position = measured?.cartesian?.position_mm ?? state.position_mm;
+    q('output').textContent = position
+      ? position.map((v, i) => 'XYZ'[i] + ' ' + Math.round(v)).join('  ') + ' mm' : '';
+  }
+  return { update, end: () => input.release() };
+}
+
+let panels = [];
+let capabilities;
+const release = () => panels.forEach(panel => panel.end());
+const cameras = new Cameras(release);
+
+populateIcons(document);
+populateIcons($('#camera').content);
+$('#halt').onclick = () => {
+  release();
+  api('stop', { arm: 'all' }).catch(notify);
+};
+$('#reset').onclick = () => {
+  release();
+  api('reset', {}).catch(notify);
+};
+window.addEventListener('blur', release);
+window.addEventListener('pagehide', release);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    release();
+    cameras.pause();
+  }
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !e.repeat) $('#halt').click();
+});
+
+function initialize(caps) {
+  $('#robot-name').textContent = caps.name;
+  $('#robot-name').title = caps.name;
+  $('#arms').replaceChildren();
+  panels = caps.arms.map((arm, i) => makePanel(arm, i, caps));
+  cameras.configure(caps.cameras);
+  $('#reset').hidden = !caps.reset;
+  $('#reset span').textContent = caps.arms.length === 1 ? 'Reset' : 'Reset all';
+  $('#reset').setAttribute('aria-label', $('#reset span').textContent);
+}
+
+function render(state) {
+  if (state.mode !== capabilities.mode) throw Error('The control mode changed');
+  const live = state.mode === 'live';
+  $('#mode').className = live ? 'live' : '';
+  $('#mode').textContent = live ? 'Live control' : 'Simulator';
+  panels.forEach((panel, i) => panel.update(state.arms[capabilities.arms[i].id]));
+  $('#reset').disabled = !Object.values(state.arms).every(arm => arm.ready && !arm.busy);
+  cameras.update(state.cameras);
+}
+
+function offline() {
+  capabilities = null;
+  cameras.pause();
+  panels.forEach(panel => panel.update({ reason: 'No connection' }));
+  $('#reset').disabled = true;
+  $('#mode').className = 'offline';
+  $('#mode').textContent = 'Disconnected';
+}
+
+async function poll() {
+  try {
+    if (!capabilities) {
+      capabilities = await api('capabilities');
+      initialize(capabilities);
+    }
+    render(await api('state'));
+  } catch (error) {
+    if (capabilities) console.warn(error.message);
+    offline();
+  }
+  setTimeout(poll, capabilities ? 150 : 950);
+}
+poll();
