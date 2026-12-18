@@ -197,6 +197,7 @@ def station_model():
 
 class Simulation(RobotAdapter):
     live = False
+    reject_joint_overshoot = True
 
     def __init__(self):
         self.model = station_model()
@@ -248,6 +249,7 @@ class Simulation(RobotAdapter):
         self.pool = ThreadPoolExecutor(1)
         self.renderer = None
         self.cache = {}
+        self.mask_cameras = {}
         self.worker = Thread(target=self.run, daemon=True)
         self.worker.start()
 
@@ -332,18 +334,19 @@ class Simulation(RobotAdapter):
         if reason:
             raise AdapterError(reason)
 
-    def command(self, arm):
+    def command(self, arm, target):
         self.check(arm)
+        self.goal[PART[arm]] = target
 
     def set_joint(self, arm, joint, position_deg):
         with self.lock:
-            self.command(arm)
-            self.goal[PART[arm]][joint - 1] = np.deg2rad(position_deg)
+            candidate = self.goal[PART[arm]].copy()
+            candidate[joint - 1] = np.deg2rad(position_deg)
+            self.command(arm, candidate)
 
     def set_gripper(self, arm, position_pct):
         with self.lock:
-            self.command(arm)
-            self.goal[6:] = CLOSED + (OPEN - CLOSED) * position_pct / 100
+            self.command(arm, CLOSED + (OPEN - CLOSED) * position_pct / 100)
 
     def move(self, arm, direction, amount, free_angle):
         with self.lock:
@@ -376,8 +379,7 @@ class Simulation(RobotAdapter):
                 raise AdapterError(
                     "Unreachable or discontinuous move — try a smaller step"
                 )
-            self.command(arm)
-            self.goal[:6] = result.x
+            self.command(arm, result.x)
 
     def switch(self, source):
         with self.lock:
@@ -443,6 +445,19 @@ class Simulation(RobotAdapter):
         self.cache[view] = (q, frame)
         return frame
 
+    def render_classes(self, view):
+        from .processed import MaskCamera
+
+        if self.live:
+            raise AdapterError("Class rendering requires simulation")
+        with self.lock:
+            if self.ended.is_set():
+                raise AdapterError("Simulator closed")
+            if view not in self.mask_cameras:
+                self.mask_cameras[view] = MaskCamera(VIEWS[view])
+            camera = self.mask_cameras[view]
+        return camera.capture(self)
+
     def frame(self, camera):
         return self.pool.submit(self.render, camera).result()
 
@@ -453,3 +468,6 @@ class Simulation(RobotAdapter):
         if self.renderer:
             self.pool.submit(self.renderer.close).result()
         self.pool.shutdown()
+        for camera in self.mask_cameras.values():
+            camera.close()
+        self.mask_cameras.clear()

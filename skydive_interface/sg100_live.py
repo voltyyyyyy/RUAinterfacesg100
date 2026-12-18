@@ -1,6 +1,7 @@
 """Biyi station-only live profile. Uses native interlocks and the restricted hand sender."""
 
 import json
+import sys
 import time
 from io import BytesIO
 from pathlib import Path
@@ -44,14 +45,19 @@ class Hardware(Simulation):
             else None
         )
         self.verified = mapping is not None and mapping.validated is True
-        self.arm = RM65RealBackend(ip)
+        self.lease = require_motion()
+        if sys.platform == "darwin":
+            from .rm_json import MacArm
+
+            self.arm = MacArm(ip)
+        else:
+            self.arm = RM65RealBackend(ip)
         self.hand = SG100SDKDriver(
             serial,
             sdk_dir=sdk_dir,
             feedback_map=mapping,
             mode7_hardware_validated=self.verified,
         )
-        self.lease = require_motion()
         self.active = set()
         self.valid = set()
         self.sending = set()
@@ -115,6 +121,13 @@ class Hardware(Simulation):
                 return None
         return super().render(view)
 
+    def check_cameras(self):
+        now = time.monotonic_ns()
+        for role, camera in self.cameras.items():
+            frame = camera.latest_before(now)
+            if frame is None or not 0 <= now - frame.host_receive_monotonic_ns < 500_000_000:
+                raise AdapterError(f"Missing or stale {role} camera")
+
     def enable(self):
         with self.lock:
             if not self.worker.is_alive() or self.enabled:
@@ -129,6 +142,8 @@ class Hardware(Simulation):
                     raise AdapterError("Zero-output probe failed")
                 raise AdapterError("Waiting for verified feedback — retry enable")
             self.lease.check()
+            if sys.platform == "darwin":
+                self.check_cameras()
             if "sg100" not in self.active:
                 self.goal[6:] = self.q[6:]
                 self.candidate = self.q[6:].copy()
@@ -181,8 +196,23 @@ class Hardware(Simulation):
         if arm not in self.valid or time.monotonic() - self.stamp > 0.1:
             raise AdapterError("Stale hardware feedback")
 
-    def command(self, arm):
+    def command(self, arm, target):
+        # Validate the entire proposed pose before changing the running sender.
         self.check(arm)
+        try:
+            if arm == "rm65":
+                self.arm.validate_runtime_return_target(target)
+            else:
+                limits = self.gate.command_limit_contract.apply(target)
+                if not np.allclose(
+                    limits.effective_canonical_rad, target, atol=1e-8, rtol=0
+                ):
+                    raise ValueError("Hand target would be clamped")
+        except ValueError as exc:
+            raise AdapterError(
+                f"{arm} SDK limit — target unchanged. Try a smaller step."
+            ) from exc
+        super().command(arm, target)
         self.sending.add(arm)
         self.deadline = time.monotonic() + 0.6
 
@@ -243,6 +273,8 @@ class Hardware(Simulation):
         if not self.active:
             return
         self.lease.check()
+        if sys.platform == "darwin":
+            self.check_cameras()
         if now > self.deadline:
             raise AdapterError("Control heartbeat expired")
         if "rm65" in self.sending:

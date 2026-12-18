@@ -231,7 +231,10 @@ function makePanel(spec, index, caps) {
     b.classList.add('last-step');
     try {
       const result = await api(kind, payload);
-      if (serial === id) action += result.accepted ? ' · Accepted' : ' · No change';
+      if (serial === id) {
+        action += result.accepted ? ' · Accepted' : ' · No change';
+        if (!result.accepted && result.message) notify(result.message);
+      }
     } catch (error) {
       if (serial === id) action += ' · Check feedback';
       notify(error);
@@ -281,7 +284,20 @@ function makePanel(spec, index, caps) {
       }
     }
     parent.append(row);
-    return update;
+    if (!station || !joint) return update;
+    const buttons = [...row.querySelectorAll('button')];
+    return (goal, actual, limited) => {
+      update(goal, actual, limited);
+      buttons.forEach((b, i) => {
+        const remaining = i ? joint.max_deg - goal : goal - joint.min_deg;
+        const blocked = Number.isFinite(goal) && remaining + 1e-9 < step.deg;
+        b.disabled ||= blocked;
+        b.classList.toggle('overstep', blocked);
+        b.title = blocked ? step.deg + '° exceeds range · ' +
+          format(Math.max(0, remaining), '°') + ' available' : b.getAttribute('aria-label');
+        b.setAttribute('aria-description', b.title);
+      });
+    };
   }
 
   const presetNames = Object.keys(caps.presets);

@@ -1,0 +1,3 @@
+-r requirements-sg100.txt
+Robotic_Arm==1.1.7
+pyrealsense2==2.59.2.11152

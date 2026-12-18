@@ -12,6 +12,11 @@ W, H = 832, 468
 
 def _workpiece(draw, depth, table_z, x, y, scale, colors):
     r = 36 * scale
+    if depth is None:
+        draw.ellipse((x - r, y - r, x + r, y + r), 4)
+        bore = r * .52
+        draw.ellipse((x - bore, y + 3 - bore, x + bore, y + 3 + bore), 1)
+        return
     for dx, dy, radius, fill in [(8, 11, r + 3, "#121b28"), (0, 5, r, colors[1]),
                                   (0, 0, r, colors[0]), (0, 0, r * .6, colors[1]),
                                   (0, 3, r * .52, "#17212e")]:
@@ -33,6 +38,9 @@ def _tool(draw, depth, tool_z, x, y, pose, scale, colors):
 
     def box(u0, v0, u1, v1, fill):
         points = [point(u0, v0), point(u1, v0), point(u1, v1), point(u0, v1)]
+        if depth is None:
+            draw.polygon(points, 2 if v1 == 195 else 3)
+            return
         draw.polygon(points, fill)
         depth.polygon(points, tool_z if v0 < 36 else tool_z - 28)
 
@@ -51,8 +59,8 @@ def _tool(draw, depth, tool_z, x, y, pose, scale, colors):
 
 
 @lru_cache(maxsize=9)
-def render(camera, left, right):
-    image = Image.new("RGB", (W, H), "#172331")
+def render(camera, left, right, *, classes=False):
+    image = Image.new("L", (W, H), 1) if classes else Image.new("RGB", (W, H), "#172331")
     draw = ImageDraw.Draw(image)
     wrist = camera != "top"
     current = left if camera == "left" else right
@@ -61,15 +69,15 @@ def render(camera, left, right):
     # A simple layered optical depth model. Reuse the exact RGB outlines so
     # probes land on the same workpiece in each view.
     table_z = round(100 + tz) if wrist else 760
-    plane = Image.new("I;16", (W, H), table_z)
-    depth = ImageDraw.Draw(plane)
+    plane = None if classes else Image.new("I;16", (W, H), table_z)
+    depth = None if classes else ImageDraw.Draw(plane)
 
     def project(x, y):
         if wrist:
             return W / 2 - (y - ty) * zoom, H * .57 - (x - tx) * zoom
         return W / 2 - y, H / 2 - (x - 270) * .85
 
-    for i in range(-1200, 1201, 50):
+    for i in (() if classes else range(-1200, 1201, 50)):
         gx, gy = project(i, i)
         color = "#324459" if i % 200 == 0 else "#253549"
         draw.line((gx, 0, gx, H), color)
@@ -85,10 +93,17 @@ def render(camera, left, right):
             u, v = project(x, y)
             base = 70 if i == 0 else W - 70
             connection = [(base, H + 45), (base, v + 155), (u, v + 155), (u, v + 87)]
-            depth.line(connection, table_z - 90, width=52, joint="curve")
-            for line_width, fill in [(62, "#111b27"), (52, "#617186"), (36, "#39495d")]:
-                draw.line(connection, fill, width=line_width, joint="curve")
+            if classes:
+                draw.line(connection, 2, width=52, joint="curve")
+            else:
+                depth.line(connection, table_z - 90, width=52, joint="curve")
+                for line_width, fill in [(62, "#111b27"), (52, "#617186"), (36, "#39495d")]:
+                    draw.line(connection, fill, width=line_width, joint="curve")
             _tool(draw, depth, table_z - round(z), u, v, position, .8 + z / 550, STYLES[i])
+    if classes:
+        import numpy as np
+
+        return np.asarray(image)
     buffer = BytesIO()
     image.save(buffer, "JPEG", quality=88)
     return buffer.getvalue(), plane

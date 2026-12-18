@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from threading import Lock
+from time import monotonic
 
 from .adapter import Arm, Camera, Capabilities, Frame, Joint, Pose, Position, Reading, RobotAdapter
 from .views import render
@@ -78,6 +79,12 @@ class Simulator(RobotAdapter):
     def reset(self, arm):
         with self.lock:
             self.rigs[arm] = Rig()
+
+    def render_classes(self, camera):
+        with self.lock:
+            stamp = monotonic()
+            poses = tuple(self.rigs[arm].position(arm) for arm in ("left", "right"))
+        return render(camera, *poses, classes=True), stamp
 
     def frame(self, camera):
         with self.lock:

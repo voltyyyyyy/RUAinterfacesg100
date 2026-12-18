@@ -24,6 +24,20 @@ class StationTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
+    def test_refuse_overshoot_without_dispatch(self):
+        from unittest.mock import patch
+
+        for arm in ("rm65", "sg100"):
+            for delta in (-500, 500):
+                before = self.sim.goal.copy()
+                with patch.object(self.sim, "command") as command:
+                    result = self.post("joint", arm=arm, joint=1, delta_deg=delta)
+                    command.assert_not_called()
+                self.assertFalse(result["accepted"])
+                self.assertIn("Allowed range", result["message"])
+                self.assertTrue((self.sim.goal == before).all())
+            self.assertTrue(self.post("joint", arm=arm, joint=1, delta_deg=1)["accepted"])
+
     def test_joints_cartesian_grasp(self):
         for arm, count in [("rm65", 6), ("sg100", 11)]:
             for i in range(1, count + 1):
@@ -155,6 +169,7 @@ class StationTest(unittest.TestCase):
         h.valid, h.active, h.sending = set(), set(), set()
         h.verified = False
         h.lock = self.sim.lock
+        h.check_cameras = Mock()
         h.worker = self.sim.worker
         h.manus = None
         h.limiter = self.sim.limiter
@@ -205,6 +220,16 @@ class StationTest(unittest.TestCase):
         h.arm.joint_state.return_value.received_monotonic_ns = time.monotonic_ns()
         sample.received_monotonic_ns = time.monotonic_ns()
         h.advance()
+        before = h.goal.copy()
+        h.arm.validate_runtime_return_target.side_effect = ValueError("soft limit")
+        for key in ("rm65", "sg100"):
+            with self.assertRaisesRegex(AdapterError, "SDK limit"):
+                h.set_joint(key, 1, 10)
+            np.testing.assert_array_equal(h.goal, before)
+            self.assertFalse(h.sending)
+        h.arm.validate_runtime_return_target.side_effect = None
+        h.set_joint("rm65", 1, -11)
+        self.assertEqual(h.sending, {"rm65"})
         h.return_default(confirmed=True)
         self.assertEqual(h.goal.tolist(), h.default_pose.tolist())
         self.assertEqual(h.sending, {"rm65", "sg100"})

@@ -190,7 +190,15 @@ class Control:
                 raise HTTPException(422, "Joint index out of range")
             spec = arm.joints[req.joint - 1]
             before = r.target.joints_deg[req.joint - 1]
-            target = _bound(before + req.delta_deg, spec.min_deg, spec.max_deg)
+            requested = before + req.delta_deg
+            target = _bound(requested, spec.min_deg, spec.max_deg)
+            if getattr(self.adapter, "reject_joint_overshoot", False) and abs(requested - target) > 1e-9:
+                message = (
+                    f"J{req.joint} step refused. Allowed range "
+                    f"{spec.min_deg:.2f}° to {spec.max_deg:.2f}°. Target unchanged."
+                )
+                self.messages[arm.id] = message
+                return Result(arm=arm.id, accepted=False, target=r.target, message=message)
             if target != before:
                 self.adapter.set_joint(arm.id, req.joint, target)
         elif isinstance(req, GripperStep):

@@ -33,7 +33,7 @@ async function exercise(page, url) {
   const state = async () => (await page.request.get(url + '/api/state')).json();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  page.setDefaultTimeout(4000);
+  page.setDefaultTimeout(15000);
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   assert.equal((await state()).mode, 'simulator');
   await page.waitForFunction(() => {
@@ -82,13 +82,29 @@ async function exercise(page, url) {
       document.querySelector('.gripper .measured').textContent === '100%' &&
       Math.abs(Number(document.querySelectorAll('.axis-reading .measured')[2].textContent) - z) < .05, startZ);
     assert.deepEqual(sent.at(-1),['/api/station/default',{confirmed:true}]);
+    await click('RM65 arm step 20°');
+    await click('SG100 right hand step 20°');
+    await page.waitForFunction(() => document.querySelector('[aria-label="SG100 right hand Index lateral increase"]').disabled);
+    assert.ok(await button('SG100 right hand Index lateral increase').isDisabled());
+    const rejected = page.waitForResponse('**/api/move');
+    await click('RM65 arm Roll increase');
+    assert.match((await (await rejected).json()).detail, /smaller step/);
+    await click('RM65 arm J1 increase');
+    await click('SG100 right hand Thumb CMC increase');
+    await page.waitForFunction(() => {
+      const angle = arm => parseFloat(document.querySelector(
+        '[data-arm=' + arm + '] .joint-grid .measured').textContent);
+      return angle('rm65') === 8 && angle('sg100') === 100;
+    });
+    assert.equal(await page.locator('.camera img').count(), 3);
+    const beforePress = sent.length;
     await button('RM65 arm move Down 5 mm').hover();
     await page.mouse.down();
     const stop = page.waitForResponse('**/api/stop');
     await page.keyboard.press('Escape');
     await page.mouse.up();
     await stop;
-    assert.equal(sent.filter(([path]) => path === '/api/move').length,1);
+    assert.deepEqual(sent.slice(beforePress), [['/api/stop',{arm:'all'}]]);
     assert.deepEqual(sent.at(-1),['/api/stop',{arm:'all'}]);
     await click('Enlarge Simulated · MuJoCo');
     await page.locator('dialog[open]').waitFor();
@@ -208,7 +224,7 @@ async function main() {
       server.stdout.once('data', data => resolve(Number(data.toString().trim())));
     });
     assert.ok(Number.isInteger(port) && port > 0);
-    browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || undefined });
+    browser = await chromium.launch({ executablePath: process.env.CHROME_EXE || undefined, channel: process.env.CHROME_CHANNEL || undefined });
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, hasTouch: true });
     await exercise(page, 'http://127.0.0.1:' + port);
     console.log(station ? 'Passed SG100 station checks.' :

@@ -724,3 +724,4 @@ dialog button { padding: 0 11px; }
   .station .axis-reading .pair { font-size:10px; }
   .station .axis-reading strong {font-size:11px}
 }
+button.overstep:disabled { opacity: .62; color: #be5425; cursor: not-allowed; border-style: dashed; }

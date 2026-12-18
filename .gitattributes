@@ -1,0 +1,4 @@
+*.command text eol=lf
+*.whl binary
+wheels/SHA256SUMS text eol=lf
+wheels/mac.lock text eol=lf
