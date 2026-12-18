@@ -117,21 +117,76 @@ class Manus:
         return latest
 
 
-VIEWS = {"head": "workstation_front", "right_wrist": "wrist_camera"}
+VIEWS = {
+    "head": "workstation_front",
+    "right_wrist": "wrist_camera",
+    "overview": "overview",
+}
+
+
+def compact_visuals(spec, root):
+    """Cluster nearby STL vertices for display. Leave joint frames and colliders alone."""
+    triangle = np.dtype([("normal", "<f4", 3), ("xyz", "<f4", (3, 3)), ("attr", "<u2")])
+    for mesh in spec.meshes:
+        if not mesh.name.startswith("sg100_") or not mesh.file.lower().endswith(".stl"):
+            continue
+        path = root / mesh.file
+        xyz = np.fromfile(path, dtype=triangle, offset=84)["xyz"].reshape(-1, 3)
+        cells = np.rint(xyz / 0.0013).astype(np.int64)
+        keys = cells @ np.array([1, 4096, 4096**2])
+        _, indices, ids = np.unique(keys, return_index=True, return_inverse=True)
+        faces = ids.reshape(-1, 3)
+        a, b, c = faces.T
+        faces = faces[(a != b) & (a != c) & (b != c)]
+        mesh.file = ""
+        mesh.content_type = ""
+        mesh.uservert = xyz[indices].ravel()
+        mesh.userface = faces.ravel()
 
 
 def station_model():
-    spec = mj.MjSpec.from_file(
-        str(ASSETS / "rm65_sg100/mjcf/rm65_sg100_realworld_teleop_scene.xml")
+    root = ASSETS / "rm65_sg100/mjcf"
+    spec = mj.MjSpec.from_file(str(root / "rm65_sg100_realworld_teleop_scene.xml"))
+    compact_visuals(spec, root)
+    spec.worldbody.add_camera(
+        name="overview",
+        pos=[0.98, -1.12, 0.87],
+        xyaxes=[1.12, 0.72, 0, -0.52, 0.809, 1.7728],
+        fovy=45,
     )
     spec.worldbody.add_geom(
         type=mj.mjtGeom.mjGEOM_PLANE,
+        pos=[0, 0, -0.65],
         size=[0, 0, 0.1],
+        rgba=[0.065, 0.09, 0.13, 1],
+        contype=0,
+        conaffinity=0,
+    )
+    # A 10 cm reference grid and a tabletop edge give the overview scale.
+    for i in range(-5, 6):
+        for pos, size in [
+            ([0.25 + i * 0.1, 0, 0], [0.0006, 0.5, 0.0002]),
+            ([0.25, i * 0.1, 0], [0.5, 0.0006, 0.0002]),
+        ]:
+            pos[2] = 0.001
+            spec.worldbody.add_geom(
+                type=mj.mjtGeom.mjGEOM_BOX,
+                pos=pos,
+                size=size,
+                rgba=[0.25, 0.32, 0.4, 1],
+                contype=0,
+                conaffinity=0,
+            )
+    spec.worldbody.add_geom(
+        type=mj.mjtGeom.mjGEOM_BOX,
+        pos=[0.25, 0, -0.02],
+        size=[0.5, 0.5, 0.02],
         rgba=[0.17, 0.21, 0.26, 1],
         contype=0,
         conaffinity=0,
     )
     model = spec.compile()
+    model.vis.quality.offsamples = 2
     validate_camera_observation_contract(model)
     model.vis.headlight.ambient[:] = 0.12
     model.vis.headlight.diffuse[:] = 0.45
@@ -171,8 +226,11 @@ class Simulation(RobotAdapter):
                 ),
             ),
             cameras=(
-                Camera(id="head", name="Egocentric", fps=15),
-                Camera(id="right_wrist", name="Right wrist", fps=15),
+                Camera(id="head", name="Tabletop", fps=24),
+                Camera(id="right_wrist", name="Wrist", fps=24),
+                Camera(
+                    id="overview", name="MuJoCo · Overview", fps=20, stale_after_ms=750
+                ),
             ),
         )
         self.q = np.r_[np.deg2rad([-12, -42, -88, 0, 35, 90]), OPEN]
@@ -188,6 +246,7 @@ class Simulation(RobotAdapter):
         self.ended = Event()
         self.pool = ThreadPoolExecutor(1)
         self.renderer = None
+        self.cache = {}
         self.worker = Thread(target=self.run, daemon=True)
         self.worker.start()
 
@@ -350,7 +409,18 @@ class Simulation(RobotAdapter):
                 self.manus.sock.close()
                 self.manus = None
 
-    def render(self, q, view):
+    def render(self, view):
+        with self.lock:
+            q = self.q.copy()
+            stamp = self.stamp
+        cached = self.cache.get(view)
+        if cached and np.array_equal(q, cached[0]):
+            # Reconfirm a stationary pose without re-rendering or streaming duplicates.
+            if stamp - cached[1].captured_at < 0.35:
+                return cached[1]
+            frame = Frame(jpeg=cached[1].jpeg, captured_at=stamp)
+            self.cache[view] = (q, frame)
+            return frame
         if self.renderer is None:
             self.renderer = mj.Renderer(self.model, height=360, width=480)
             self.scene = mj.MjData(self.model)
@@ -359,13 +429,13 @@ class Simulation(RobotAdapter):
         self.renderer.update_scene(self.scene, VIEWS[view])
         self.renderer.scene.flags[mj.mjtRndFlag.mjRND_CULL_FACE] = False
         buf = BytesIO()
-        Image.fromarray(self.renderer.render()).save(buf, "JPEG", quality=85)
-        return Frame(jpeg=buf.getvalue())
+        Image.fromarray(self.renderer.render()).save(buf, "JPEG", quality=82)
+        frame = Frame(jpeg=buf.getvalue(), captured_at=stamp)
+        self.cache[view] = (q, frame)
+        return frame
 
     def frame(self, camera):
-        with self.lock:
-            q = self.q.copy()
-        return self.pool.submit(self.render, q, camera).result()
+        return self.pool.submit(self.render, camera).result()
 
     def close(self):
         self.ended.set()

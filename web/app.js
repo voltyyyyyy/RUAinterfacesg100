@@ -178,7 +178,10 @@ function readout(container, label, units, min, max) {
   pair.title = min === undefined ? 'Target / measured' :
     label + ' · ' + format(min, units) + ' to ' + format(max, units);
   container.append(pair);
+  let previous;
   return (goal, actual, limited = false) => {
+    if (previous && previous[0] === goal && previous[1] === actual && previous[2] === limited) return;
+    previous = [goal, actual, limited];
     target.textContent = format(goal, units);
     measured.textContent = format(actual, units);
     target.classList.toggle('limit', limited || atLimit(goal, min, max));
@@ -267,10 +270,11 @@ function makePanel(spec, index, caps) {
       b.onclick = () => api('hand/enable', {}).catch(notify);
       strip.append(b);
     }
-    strip.append(element('span', 'hand-health', 'Connecting…'));
+    q('.toolbar').append(element('span', 'hand-health', 'Connecting…'));
     q('.gripper strong').textContent = 'Whole hand';
     q('.gripper').title = 'Estimated opening along the open to closed pose';
-    q('.joints').before(strip, q('.gripper'));
+    q('.stop').before(strip);
+    q('.joints').before(q('.gripper'));
     grid.classList.add('fingers');
   }
   const joints = spec.joints.map((joint, i) => {
@@ -289,7 +293,10 @@ function makePanel(spec, index, caps) {
 
   const rotations = [];
   if (spec.cartesian) {
-    choices(q('.modes'), name, ['Cartesian', 'Joints'], cartesian ? 'Cartesian' : 'Joints', mode => {
+    if (arm === 'rm65' && caps.name === 'RM65 + SG100') {
+      q('.modes').remove();
+      units();
+    } else choices(q('.modes'), name, ['Cartesian', 'Joints'], cartesian ? 'Cartesian' : 'Joints', mode => {
       input.release();
       cartesian = mode === 'Cartesian';
       q('.cartesian').hidden = q('.toggle').hidden = !cartesian;
@@ -405,7 +412,23 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && !e.repeat) $('#halt').click();
 });
 
+function fitStation() {
+  const body = document.body;
+  if (!body.classList.contains('station') ||
+      !matchMedia('(max-width:900px), (max-height:590px)').matches) {
+    body.style.removeProperty('zoom');
+    return;
+  }
+  const stacked = matchMedia('(max-width:900px) and (orientation:portrait)').matches;
+  const scale = Math.min(1, innerWidth / (stacked ? 475 : 955), innerHeight / (stacked ? 990 : 620));
+  body.style.zoom = scale;
+  body.style.setProperty('--station-height', Math.floor(innerHeight / scale) + 'px');
+}
+window.addEventListener('resize', fitStation);
+
 function initialize(caps) {
+  document.body.classList.toggle('station', caps.name === 'RM65 + SG100');
+  fitStation();
   $('#robot-name').textContent = caps.name;
   $('#robot-name').title = caps.name;
   $('#arms').replaceChildren();
@@ -441,11 +464,11 @@ async function poll() {
       capabilities = await api('capabilities');
       initialize(capabilities);
     }
-    const state = await api('state');
     const health = $('.hand-health');
+    const state = await api(health ? 'station' : 'state');
     if (health) {
-      const info = state.mode === 'live' && !document.hidden ?
-        await api('hand/heartbeat', {}) : await api('hand');
+      const info = state.hand;
+      if (state.mode === 'live' && !document.hidden) await api('hand/heartbeat', {});
       for (const b of document.querySelectorAll('[data-source]')) {
         b.setAttribute('aria-pressed', String(info.source === b.dataset.source));
       }
@@ -453,6 +476,7 @@ async function poll() {
       if (enable) enable.hidden = info.enabled;
       health.textContent = info.fault || (info.enabled ? 'Connected' : 'Read only') +
         ' · ' + info.age_ms + ' ms';
+      health.title = health.textContent;
       health.classList.toggle('limit', Boolean(info.fault));
     }
     render(state);
@@ -460,6 +484,6 @@ async function poll() {
     if (capabilities) console.warn(error.message);
     offline();
   }
-  setTimeout(poll, capabilities ? 150 : 950);
+  setTimeout(poll, !capabilities ? 950 : document.body.classList.contains('station') && !document.hidden ? 65 : 150);
 }
 poll();

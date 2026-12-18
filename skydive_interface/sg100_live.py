@@ -98,6 +98,8 @@ class Hardware(Simulation):
             return super().read(arm)
 
     def frame(self, camera):
+        if camera == "overview":
+            return super().frame(camera)
         sample = self.cameras[camera].latest_before(time.monotonic_ns())
         if sample is None:
             return None
@@ -106,6 +108,12 @@ class Hardware(Simulation):
         return Frame(
             jpeg=buf.getvalue(), captured_at=sample.host_receive_monotonic_ns / 1e9
         )
+
+    def render(self, view):
+        with self.lock:
+            if len(self.valid) != 2 or time.monotonic()-self.stamp > .1:
+                return None
+        return super().render(view)
 
     def enable(self):
         with self.lock:

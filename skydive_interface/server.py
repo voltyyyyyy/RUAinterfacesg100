@@ -76,6 +76,13 @@ def create_app(adapter: RobotAdapter | None = None) -> FastAPI:
         def hand_status():
             return adapter.status()
 
+        @app.get("/api/station")
+        def station():
+            # One coherent observation for both dashboard and automation clients.
+            with control.lock:
+                return {"mode": adapter.capabilities.mode, "arms": control.state(),
+                        "hand": adapter.status(), "cameras": {k: v.status() for k, v in videos.items()}}
+
         @app.post("/api/hand/source")
         def hand_source(request: InputSource):
             with control.lock:

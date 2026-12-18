@@ -559,12 +559,98 @@ dialog button { padding: 0 11px; }
 @container (max-width: 585px) {
   .joint-grid.fingers { grid-template-columns:1fr; }
 }
-main:has(.fingers) #cameras { flex: none; height: clamp(220px, 24vw, 380px); max-height:none; }
-@media (min-width: 1150px) {
-  main:has(.fingers) #arms { grid-template-columns: 43% 1fr; }
+/* Single-screen station. Keep the full control surface mounted while state changes. */
+.station {
+  --gap: clamp(6px, 1.1vh, 14px);
+  --pad: clamp(8px, 1vw, 20px);
+  --header: clamp(42px, 6vh, 62px);
+  --row: clamp(29px, 4.85vh, 62px);
+  --space: clamp(3px, .55vh, 8px);
 }
-@media (max-width: 700px) {
-  main:has(.fingers) #cameras { height:auto; }
-  main:has(.fingers) .views { position:relative; grid-template-columns:repeat(2,minmax(0,1fr)); }
-  main:has(.fingers) .camera { height:36vw; }
+.station .wrap { width: 98%; max-width: 2048px; }
+.station main.wrap { display: grid; height: calc(100dvh - var(--header) - 1px); min-height: 0;
+  grid-template-rows: minmax(120px, 1fr) auto; gap:var(--gap); padding-block:var(--gap); }
+.station footer { display:none; }
+.station main #cameras { height:auto; min-height:0; max-height:none; margin:0; }
+.station .views:has(> :nth-child(3)) { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.station #arms { grid-template-columns: 47fr 53fr; margin:0; }
+.station .armbar { padding-block:var(--space); gap:8px; }
+.station h2 { font-size:clamp(15px,1.3vw,21px); }
+.station h2 svg { width:20px; height:20px; }
+.station .toolbar { margin:var(--space) 0; gap:8px; flex-wrap:nowrap; }
+.station .toolbar .small { display:none; }
+.station .presets { flex-wrap:nowrap; padding:2px; }
+.station .presets button { padding-inline:clamp(5px,.8vw,14px); min-height:clamp(23px,3.2vh,34px); }
+.station .stop, .station .hand-source button { min-height:clamp(26px,3.7vh,38px); padding:0 10px; }
+.station .hand-source { flex-wrap:nowrap; gap:4px; }
+.station .hand-health { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.station .status { padding-block:var(--space); min-height:25px; }
+.station .content { justify-content:space-between; padding-bottom:var(--gap); }
+.station .cartesian { grid-template-columns:1.23fr 1fr; gap:var(--pad); }
+.station h3 { margin-bottom:var(--space); }
+.station .pad, .station .rotations, .station .joint-grid { gap:var(--space); }
+.station .pad button { line-height:1; gap:1px; font-size:12px; }
+.station .pad button svg { height:clamp(13px,2vh,20px); }
+.station .adjust { gap:5px; grid-template-columns:minmax(0,1fr) auto var(--row) var(--row); }
+.station .pair { gap:0; line-height:1; }
+.station .target { font-size:13px; }
+.station .measured { font-size:11px; }
+.station [data-arm=rm65] .joints { margin-top:var(--gap); }
+.station [data-arm=rm65] .joint-grid { column-gap:var(--pad); }
+.station .panel .gripper { margin:0; padding-block:var(--space); flex-wrap:nowrap; }
+.station .gripper button { height:var(--row); }
+.station .gripper .sign { width:var(--row); }
+.station .joint-grid.fingers { grid-template-columns:repeat(2,minmax(0,1fr)); padding:0; gap:var(--space); }
+.station .finger { padding:var(--space) 8px; display:grid; gap:var(--space); grid-auto-rows:var(--row); grid-template-rows:16px; }
+.station .finger h4 { margin:0; font-size:13px; }
+.station .finger .adjust { min-height:0; }
+.station .finger button { height:100%; }
+.station .finger .label { font-size:clamp(11px,.95vw,15px); }
+.station .adjust button { padding:0; }
+.station #halt { min-height:32px; }
+@media(max-height:750px) {
+  .station .pad button svg { display:none; }
+  .station .gripper strong { font-size:13px; }
+  .station .armbar { padding-block:3px; }
+  .station .status { padding-block:3px; min-height:22px; }
+}
+@media(max-width:1150px) {
+  .station .label, .station .units, .station .hand-health { font-size:11px; }
+  .station .adjust { grid-template-columns:minmax(0,1fr) auto 32px 32px; gap:3px; }
+  .station h3 span { font-size:10px; }
+  .station .pad button { font-size:11px; }
+  .station .hand-source button { font-size:11px; padding-inline:5px; }
+  .station .finger { padding-inline:5px; }
+}
+.station .cartesian, .station .joints { padding-bottom:0; }
+.station [data-op] { min-height:0; }
+.station .pad .origin svg { max-height:var(--row); }
+.station .cam-label, .station .expand, .station .fps { backdrop-filter:none; }
+.station .cam-label { top:6px; left:6px; height:25px; padding:0 8px; font-size:12px; }
+.station .expand { top:6px; right:6px; width:25px; height:25px; }
+.station .fps { bottom:6px; right:6px; }
+.station .panel .joints .label { white-space:nowrap; }
+@media(max-height:820px) {
+  .station { --row:clamp(28px,4.45vh,37px); }
+}
+@media(max-width:900px), (max-height:590px) {
+  .station { --space:3px; --row:30px; --gap:6px; --header:44px; --pad:7px; }
+  .station main.wrap { height:calc(var(--station-height) - 46px); }
+  .station .views:has(> :nth-child(3)) { position:absolute; grid-auto-rows:minmax(0,1fr); }
+  .station .views .camera:nth-child(n) { grid-area:auto; height:auto; }
+  .station .toolbar .tabs button { min-height:22px; }
+  .station .status { padding-block:3px; min-height:22px; flex-wrap:nowrap; }
+  .station .rotations { grid-template-columns:1fr; grid-auto-rows:var(--row); }
+  .station .joint-grid:not(.fingers) { grid-template-columns:1fr 1fr; grid-auto-flow:column; grid-template-rows:repeat(3,var(--row)); }
+  .station .armbar { flex-wrap:nowrap; }
+  .station .pad button svg { display:none; }
+  .station .gripper button { height:30px; }
+  .station .finger .adjust button, .station .adjust button { height:100%; }
+}
+@media(max-width:900px) and (orientation:portrait) {
+  .station #arms { grid-template-columns:1fr; }
+  .station .cam-label { font-size:10px; height:19px; padding:0 4px; left:3px; top:3px; }
+  .station .fps { font-size:9px; }
+  .station .content { gap:3px; }
+  .station .panel .gripper { gap:4px; }
 }

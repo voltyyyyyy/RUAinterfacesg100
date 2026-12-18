@@ -45,9 +45,22 @@ class StationTest(unittest.TestCase):
         for pct in (0, 100):
             result = self.post("gripper", arm="sg100", position_pct=pct)
             self.assertAlmostEqual(result["target"]["gripper_pct"], pct)
-        for view in ("head", "right_wrist"):
+        for view in ("head", "right_wrist", "overview"):
             self.assertTrue(self.sim.frame(view).jpeg.startswith(b"\xff\xd8"))
         self.assertTrue(self.sim.worker.is_alive())
+
+    def test_station_snapshot_and_measured_overview(self):
+        snapshot = self.client.get("/api/station").json()
+        self.assertEqual(snapshot["hand"]["source"], "manual")
+        self.assertEqual(list(snapshot["cameras"]), ["head", "right_wrist", "overview"])
+        self.assertEqual(len(snapshot["arms"]["sg100"]["measured"]["joints_deg"]), 11)
+        self.sim.ended.set()
+        self.sim.worker.join()
+        before = self.sim.frame("overview")
+        self.sim.goal[0] += 0.45
+        self.assertIs(self.sim.frame("overview"), before)
+        self.sim.q[:] = self.sim.goal
+        self.assertNotEqual(self.sim.frame("overview").jpeg, before.jpeg)
 
     def test_switch_and_stale(self):
         self.post("hold", arm="sg100", kind="joint", joint=1, delta_deg=1)
@@ -132,6 +145,10 @@ class StationTest(unittest.TestCase):
         h.lo, h.hi = self.sim.lo, self.sim.hi
         h.q, h.goal = self.sim.q.copy(), self.sim.goal.copy()
         h.stamp = time.monotonic()
+        self.assertIsNone(h.render("overview"))
+        h.valid = {"rm65", "sg100"}
+        h.stamp -= 1
+        self.assertIsNone(h.render("overview"))
         stamp = time.monotonic_ns()
         h.arm.joint_state.return_value = SimpleNamespace(
             valid=True, q_rad=h.q[:6], received_monotonic_ns=stamp, controller_error=0

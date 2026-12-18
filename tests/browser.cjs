@@ -8,6 +8,7 @@ const { resolve } = require('node:path');
 const { setTimeout: wait } = require('node:timers/promises');
 
 const root = resolve(__dirname, '..');
+const station = process.argv.includes('--sg100');
 
 function startSimulator() {
   // Let the OS allocate a free port, so a running adapter cannot be targeted.
@@ -16,7 +17,7 @@ function startSimulator() {
     'from skydive_interface.server import create_app',
     'sock = socket.socket()',
     'sock.bind(("127.0.0.1", 0))',
-    'app = create_app()',
+    station ? 'from skydive_interface.sg100 import Simulation\napp = create_app(Simulation())' : 'app = create_app()',
     'print(sock.getsockname()[1], flush=True)',
     'config = uvicorn.Config(app, log_level="warning", access_log=False)',
     'uvicorn.Server(config).run(sockets=[sock])',
@@ -39,6 +40,34 @@ async function exercise(page, url) {
     const frames = [...document.querySelectorAll('.camera img')];
     return frames.length === 3 && frames.every(img => img.naturalWidth > 0);
   });
+
+  if (station) {
+    assert.deepEqual(await page.locator('.cam-label span').allTextContents(),
+      ['Tabletop', 'Wrist', 'MuJoCo · Overview']);
+    for (const [width,height] of [[1440,900],[1280,720],[1024,600],[800,600],[390,844]]) {
+      await page.setViewportSize({width,height});
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      assert.equal(await page.locator('[data-op]').count(),50);
+      const fits = await page.evaluate(() => {
+        const doc = document.documentElement;
+        return doc.scrollWidth <= innerWidth && doc.scrollHeight <= innerHeight &&
+          [...document.querySelectorAll('[data-op], .camera, .stop, #halt, .hand-source button, .presets button')]
+            .every(el => {
+              const r = el.getBoundingClientRect();
+              return r.width > 0 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth &&
+                r.bottom <= innerHeight && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+            });
+      });
+      assert.ok(fits, 'Station must fit at '+width+'x'+height);
+    }
+    await click('SG100 right hand Close gripper');
+    await page.waitForFunction(() => document.querySelector('.gripper .measured').textContent === '0%');
+    await click('Enlarge MuJoCo · Overview');
+    await page.locator('dialog[open]').waitFor();
+    await page.keyboard.press('Escape');
+    assert.deepEqual(errors, []);
+    return;
+  }
 
   await click('Enlarge Top camera');
   const map = page.locator('#probe-depth');
@@ -154,7 +183,8 @@ async function main() {
     browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || undefined });
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, hasTouch: true });
     await exercise(page, 'http://127.0.0.1:' + port);
-    console.log('Passed camera, depth, controls, limits, reset, multi-touch, layout and custom adapter checks.');
+    console.log(station ? 'Passed SG100 station checks.' :
+      'Passed camera, depth, controls, limits, reset, multi-touch, layout and custom adapter checks.');
   } finally {
     await browser?.close();
     if (server.pid && server.exitCode === null) {
