@@ -24,6 +24,9 @@ shasum -a 256 -c wheels/SHA256SUMS
 "$py" -m pip install --disable-pip-version-check --no-index --find-links wheels/mac --require-hashes -r wheels/mac.lock
 "$py" -m pip check
 case "${1:-}" in
+  --check-cameras) exec "$py" -m skydive_interface.perception ;;
+  --train-colors) shift; exec "$py" tools/train_colors.py "$@" ;;
+  --perception) shift; exec "$py" -m skydive_interface.agent_camera --perception --open "$@" ;;
   --agent) shift; exec "$py" -m skydive_interface.agent_camera --open "$@" ;;
   --benchmark) shift; exec "$py" tools/bench_processed.py "$@" ;;
 esac

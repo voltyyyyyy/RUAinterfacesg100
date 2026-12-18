@@ -433,7 +433,10 @@ class Simulation(RobotAdapter):
             self.cache[view] = (q, frame)
             return frame
         if self.renderer is None:
-            self.renderer = mj.Renderer(self.model, height=360, width=480)
+            from .processed import context_lock
+
+            with context_lock:
+                self.renderer = mj.Renderer(self.model, height=360, width=480)
             self.scene = mj.MjData(self.model)
         self.scene.qpos[:] = q
         mj.mj_forward(self.model, self.scene)

@@ -51,7 +51,7 @@ def geom_classes(model):
 
 
 # Serialize GL setup and teardown (especially GLFW), never camera rendering.
-_context_lock = Lock()
+context_lock = Lock()
 
 
 class MaskCamera:
@@ -75,7 +75,7 @@ class MaskCamera:
         self.labels = geom_classes(self.model)
         self.data = mj.MjData(self.model)
         self.pixels = np.empty((180, 240, 2), np.int32)
-        with _context_lock:
+        with context_lock:
             self.renderer = mj.Renderer(self.model, height=180, width=240)
         self.renderer.enable_segmentation_rendering()
 
@@ -110,7 +110,7 @@ class MaskCamera:
 
     def _close(self):
         if self.renderer is not None:
-            with _context_lock:
+            with context_lock:
                 self.renderer.close()
                 self.renderer = None
 

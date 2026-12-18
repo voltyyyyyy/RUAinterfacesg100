@@ -9,6 +9,8 @@ dest.parent.mkdir(exist_ok=True)
 files = [
     Path("Start RUA.command"),
     Path("Start Agent Cameras.command"),
+    Path("Start Camera Perception.command"),
+    Path("tools/train_colors.py"),
     Path("README.md"),
     Path("tools/bench_processed.py"),
     *Path("docs").glob("*"),

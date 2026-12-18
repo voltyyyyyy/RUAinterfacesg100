@@ -40,6 +40,13 @@ def create_app(adapter: RobotAdapter | None = None) -> FastAPI:
         adapter = Simulator()
     control = Control(adapter)
     videos = {c.id: Video(adapter, c) for c in adapter.capabilities.cameras}
+    if adapter.capabilities.mode == "simulator" and adapter.capabilities.name == "RM65 + SG100":
+        from .agent_camera import ClassSource, ClassVideo
+
+        masks = ClassSource(adapter)
+        for key in ("head", "right_wrist"):
+            camera_spec = videos[key].camera.model_copy(update={"fps": 30, "depth": False})
+            videos[key] = ClassVideo(masks, camera_spec)
 
     @asynccontextmanager
     async def lifespan(app):

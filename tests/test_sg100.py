@@ -17,7 +17,7 @@ class StationTest(unittest.TestCase):
 
         self.sim = Simulation()
         self.client = TestClient(create_app(self.sim))
-        self.addCleanup(self.sim.close)
+        self.addCleanup(lambda: self.sim.close() if not getattr(self, 'client_owns_sim', False) else None)
 
     def post(self, endpoint, **values):
         response = self.client.post("/api/" + endpoint, json=values)
@@ -75,6 +75,26 @@ class StationTest(unittest.TestCase):
         self.assertIs(self.sim.frame("overview"), before)
         self.sim.q[:] = self.sim.goal
         self.assertNotEqual(self.sim.frame("overview").jpeg, before.jpeg)
+
+    def test_dashboard_class_views(self):
+        from io import BytesIO
+        from PIL import Image
+        import numpy as np
+        from skydive_interface.processed import PALETTE
+
+        self.client_owns_sim = True
+        with self.client as client:
+            for view in ("head", "right_wrist", "overview"):
+                deadline = time.monotonic() + 10
+                while True:
+                    result = client.get(f"/api/camera/{view}/snapshot")
+                    if result.status_code == 200:
+                        break
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.04)
+                pixels = np.array(Image.open(BytesIO(result.content)), dtype=np.int16)
+                distances = np.abs(pixels[:, :, None, :] - PALETTE[:5]).max(axis=-1).min(axis=-1)
+                self.assertEqual((distances < 12).mean() > .75, view != "overview", view)
 
     def test_return_default(self):
         start = self.sim.q.copy()

@@ -19,6 +19,11 @@ This entry point never discovers, enables or connects hardware. It serves
 head and wrist concurrently. See the [camera usage and benchmark](../README.md#processed-cameras-for-an-agent)
 for URLs and test options.
 
+## Physical cameras without motion
+
+Use the [perception-only launcher](perception.md) with a trained Core ML
+model or calibrated scene colors. No physical robot drivers are required.
+
 ## Experimental hardware profile
 
 This profile has been tested with simulated responses on Windows. Native Mac

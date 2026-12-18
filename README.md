@@ -4,6 +4,11 @@
 and local simulation. See the [Mac setup guide](docs/mac.md) for requirements,
 the experimental live connection and its hardware dependencies.
 
+The RM65 simulator dashboard shows false-color Tabletop and Wrist images
+alongside the original MuJoCo overview. The physical operator dashboard
+continues to show the original camera feeds. For separate read-only live
+segmentation see [Camera perception](docs/perception.md).
+
 ## Processed cameras for an agent
 
 On an Apple Silicon Mac with macOS 15+ double-click **Start Agent Cameras.command**.
@@ -39,7 +44,7 @@ concurrently. It reports FPS, skipped sequences and p50/p95 for masking,
 palette conversion, encoding and elapsed time from simulator pose timestamp to
 full JPEG arrival over loopback. This excludes browser painting and agent
 screenshot capture. With `--check` a result below 24 FPS or above 40 ms p95
-on either stream fails the run. No live segmentation backend is enabled.
+on either stream fails the run. Live segmentation requires a separate perception-only launch and a scene model.
 
 ## SkyDive prompt for simulation only
 

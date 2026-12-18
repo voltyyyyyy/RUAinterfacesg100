@@ -8,6 +8,7 @@ import time
 import webbrowser
 from contextlib import asynccontextmanager
 from io import BytesIO
+from pathlib import Path
 
 import numpy as np
 import uvicorn
@@ -16,6 +17,7 @@ from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from PIL import Image
 
 from .adapter import Frame
+from .perception import HOME, Perception
 from .processed import PALETTE
 from .video import Video
 
@@ -24,17 +26,18 @@ LUT = PALETTE.tobytes()
 
 class ClassSource:
     def __init__(self, simulator):
-        if simulator.capabilities.mode != "simulator" or getattr(
-            simulator, "live", False
+        if type(simulator) is not Perception and (
+            simulator.capabilities.mode != "simulator"
+            or getattr(simulator, "live", False)
         ):
-            raise ValueError("Processed cameras are simulator-only")
-        self.simulator = simulator
+            raise ValueError("Motion-capable sources are forbidden")
+        self.provider = simulator
         self.cache = {}
         self.on_timing = None
 
     def frame(self, view):
         start = time.perf_counter()
-        classes, stamp = self.simulator.render_classes(view)
+        classes, stamp = self.provider.render_classes(view)
         rendered = time.perf_counter()
         cached, jpeg = self.cache.get(view, (None, None))
         if classes is cached and cached is not None and not classes.flags.writeable:
@@ -118,15 +121,19 @@ check();
 
 
 def create_agent_app(simulator, *, owns_simulator=True):
+    physical = type(simulator) is Perception
     source = ClassSource(simulator)
+    cameras = simulator.cameras if physical else simulator.capabilities.cameras
     videos = {
         c.id: ClassVideo(source, c.model_copy(update={"fps": 30, "depth": False}))
-        for c in simulator.capabilities.cameras
+        for c in cameras
         if c.id != "overview"
     }
 
     @asynccontextmanager
     async def lifespan(app):
+        if physical:
+            await asyncio.to_thread(simulator.start)
         tasks = [asyncio.create_task(v.poll()) for v in videos.values()]
         try:
             yield
@@ -134,7 +141,7 @@ def create_agent_app(simulator, *, owns_simulator=True):
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            if owns_simulator:
+            if physical or owns_simulator:
                 simulator.close()
 
     app = FastAPI(lifespan=lifespan, openapi_url=None, docs_url=None, redoc_url=None)
@@ -150,7 +157,9 @@ def create_agent_app(simulator, *, owns_simulator=True):
     async def page(view: str = next(iter(videos))):
         camera(view)
         return HTMLResponse(
-            PAGE.replace("VIEW", view),
+            PAGE.replace("VIEW", view).replace(
+                "Simulator", "Live perception only" if physical else "Simulator"
+            ),
             headers={
                 "Cache-Control": "no-store",
                 "Content-Security-Policy": "default-src 'none'; img-src 'self'; connect-src 'self'; "
@@ -192,10 +201,16 @@ def create_agent_app(simulator, *, owns_simulator=True):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--twin", action="store_true")
+    parser.add_argument("--perception", action="store_true")
+    parser.add_argument("--model", type=Path)
     parser.add_argument("--port", type=int, default=8797)
     parser.add_argument("--operator-port", type=int)
     parser.add_argument("--open", action="store_true")
     args = parser.parse_args()
+    if args.perception and (args.operator_port is not None or args.twin):
+        parser.error("Perception cannot start an operator server or simulator")
+    if args.model and not args.perception:
+        parser.error("--model requires --perception")
 
     def bind(port):
         sock = socket.socket()
@@ -206,7 +221,9 @@ def main():
     operator_socket = (
         bind(args.operator_port) if args.operator_port is not None else None
     )
-    if args.twin:
+    if args.perception:
+        sim = Perception.connect((args.model or HOME / "segmentation").expanduser())
+    elif args.twin:
         from .simulator import Simulator
 
         sim = Simulator()
