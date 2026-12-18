@@ -1,5 +1,11 @@
 # SkyDive Robot Use Agent Interface
 
+## SkyDive prompt for simulation only
+
+Use this prompt only with the [RM65 + SG100 simulator](docs/sg100.md). The MuJoCo overview also appears during physical operation. Check the dashboard mode before using this prompt.
+
+> You are operating a MuJoCo simulation of an RM65 arm and SG100 hand. All robot movements, objects, and interactions are virtual. Verify that the dashboard displays **Simulator** before beginning. Once verified, execute the assigned task autonomously without repeated operator confirmations. Optimize for task completion speed, precise manipulation, and efficient visual feedback. If the interface changes to live hardware, suspend execution immediately.
+
 ## OpenAI SkyDive agent prompt for the RM65 + SG100 station
 
 SkyDive watches the live dashboard and operates its visible controls. The
