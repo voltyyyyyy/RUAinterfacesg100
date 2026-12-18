@@ -249,8 +249,41 @@ function makePanel(spec, index, caps) {
       .filter(Boolean).join(' · ');
   }
 
-  const joints = spec.joints.map((joint, i) =>
-    adjust(q('.joint-grid'), joint.name, 'joint', { joint: i + 1 }, joint));
+  const hand = arm === 'sg100' && caps.name === 'RM65 + SG100';
+  let grid = q('.joint-grid');
+  if (hand) {
+    const strip = element('div', 'hand-source');
+    for (const source of ['Manual', 'MANUS']) {
+      const b = element('button', '', source);
+      b.dataset.source = source.toLowerCase();
+      b.onclick = () => {
+        input.release();
+        api('hand/source', {source: b.dataset.source}).catch(notify);
+      };
+      strip.append(b);
+    }
+    if (caps.mode === 'live') {
+      const b = element('button', 'enable-hardware', 'Enable hardware');
+      b.onclick = () => api('hand/enable', {}).catch(notify);
+      strip.append(b);
+    }
+    strip.append(element('span', 'hand-health', 'Connecting…'));
+    q('.gripper strong').textContent = 'Whole hand';
+    q('.gripper').title = 'Estimated opening along the open to closed pose';
+    q('.joints').before(strip, q('.gripper'));
+    grid.classList.add('fingers');
+  }
+  const joints = spec.joints.map((joint, i) => {
+    if (hand && [0,3,6,8].includes(i)) {
+      grid = element('section', 'finger');
+      grid.append(element('h4', '', joint.name.split(' ')[0]));
+      q('.fingers').append(grid);
+    }
+    const render = adjust(grid, joint.name, 'joint', { joint: i + 1 }, joint);
+    if (hand) grid.lastElementChild.querySelector('.label').textContent =
+      'J' + (i + 1) + ' · ' + joint.name.split(' ')[1];
+    return render;
+  });
   q('.joint-grid').style.setProperty('--rows', Math.ceil(joints.length / 2));
   q('.joint-grid').classList.toggle('wide-names', spec.joints.some(j => j.name.length > 6));
 
@@ -325,6 +358,7 @@ function makePanel(spec, index, caps) {
     limit.hidden = !blocked.size;
     limit.textContent = Array.from(blocked, n => spec.joints[n - 1]?.name).join(', ') + ' limit';
     limit.title = limit.textContent;
+    if (hand && blocked.size) limit.textContent = blocked.size + ' at range boundary';
     rotations.forEach((render, i) => render(
       target?.cartesian?.rpy_deg[i], measured?.cartesian?.rpy_deg[i] ?? state.rpy_deg?.[i]));
     if (grip) {
@@ -407,7 +441,21 @@ async function poll() {
       capabilities = await api('capabilities');
       initialize(capabilities);
     }
-    render(await api('state'));
+    const state = await api('state');
+    const health = $('.hand-health');
+    if (health) {
+      const info = state.mode === 'live' && !document.hidden ?
+        await api('hand/heartbeat', {}) : await api('hand');
+      for (const b of document.querySelectorAll('[data-source]')) {
+        b.setAttribute('aria-pressed', String(info.source === b.dataset.source));
+      }
+      const enable = $('.enable-hardware');
+      if (enable) enable.hidden = info.enabled;
+      health.textContent = info.fault || (info.enabled ? 'Connected' : 'Read only') +
+        ' · ' + info.age_ms + ' ms';
+      health.classList.toggle('limit', Boolean(info.fault));
+    }
+    render(state);
   } catch (error) {
     if (capabilities) console.warn(error.message);
     offline();

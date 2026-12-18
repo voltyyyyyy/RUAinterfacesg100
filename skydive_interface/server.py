@@ -1,6 +1,7 @@
 """SkyDive's local API and web dashboard. No robot is contacted by default."""
 
 import asyncio
+from typing import Literal
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -17,6 +18,10 @@ from .control import (
 from .video import DepthCapture, Video, VideoStatus
 
 WEB = Path(__file__).resolve().parent.parent / "web"
+
+
+class InputSource(Model):
+    source: Literal["manual", "manus"]
 
 
 class State(Model):
@@ -65,6 +70,30 @@ def create_app(adapter: RobotAdapter | None = None) -> FastAPI:
     @app.get("/api/capabilities")
     def capabilities() -> Capabilities:
         return adapter.capabilities
+
+    if hasattr(adapter, "switch") and "sg100" in control.arms:
+        @app.get("/api/hand")
+        def hand_status():
+            return adapter.status()
+
+        @app.post("/api/hand/source")
+        def hand_source(request: InputSource):
+            with control.lock:
+                control.stop("sg100")
+                adapter.switch(request.source)
+                return adapter.status()
+
+        if adapter.capabilities.mode == "live":
+            @app.post("/api/hand/heartbeat")
+            def heartbeat():
+                adapter.heartbeat()
+                return adapter.status()
+
+            @app.post("/api/hand/enable")
+            def enable():
+                with control.lock:
+                    adapter.enable()
+                    return adapter.status()
 
     @app.get("/api/state")
     async def state() -> State:

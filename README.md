@@ -1,5 +1,7 @@
 # SkyDive Robot Use Agent Interface
 
+For the Biyi station, see [RM65 + SG100 with head and wrist cameras](docs/sg100.md).
+
 Control an arm from a browser or an HTTP client. A Python adapter describes the robot's joints, limits, grippers, Cartesian controls and cameras. The dashboard builds its panels from that description, so the same client can drive a two-joint test fixture or a pair of six-joint arms.
 
 ![Twin arm simulator with three generated camera views and independent arm panels](docs/dashboard.png)
