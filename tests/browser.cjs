@@ -43,15 +43,16 @@ async function exercise(page, url) {
 
   if (station) {
     assert.deepEqual(await page.locator('.cam-label span').allTextContents(),
-      ['Tabletop', 'Wrist', 'MuJoCo · Overview']);
+      ['Simulated · Tabletop', 'Simulated · Wrist', 'Simulated · MuJoCo']);
+    assert.match(await page.locator('.hand-health').innerText(), /^Simulated/);
     for (const [width,height] of [[1440,900],[1280,720],[1024,600],[800,600],[390,844]]) {
       await page.setViewportSize({width,height});
       await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
-      assert.equal(await page.locator('[data-op]').count(),50);
+      assert.equal(await page.locator('[data-op]').count(),72);
       const fits = await page.evaluate(() => {
         const doc = document.documentElement;
         return doc.scrollWidth <= innerWidth && doc.scrollHeight <= innerHeight &&
-          [...document.querySelectorAll('[data-op], .camera, .stop, #halt, .hand-source button, .presets button')]
+          [...document.querySelectorAll('[data-op], .camera, .stop, #halt, #reset, .hand-source button, .presets button')]
             .every(el => {
               const r = el.getBoundingClientRect();
               return r.width > 0 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth &&
@@ -60,9 +61,36 @@ async function exercise(page, url) {
       });
       assert.ok(fits, 'Station must fit at '+width+'x'+height);
     }
+    await page.setViewportSize({width:1280,height:720});
+    const sent = [];
+    page.on('request', req => {
+      if (req.method() === 'POST') sent.push([new URL(req.url()).pathname,req.postDataJSON()]);
+    });
+    await click('RM65 arm step 10°');
+    const startZ = (await state()).arms.rm65.measured.cartesian.position_mm[2];
+    await button('RM65 arm move Up 5 mm').click({delay:500});
+    await page.waitForFunction(z => Math.abs(Number(document.querySelectorAll('.axis-reading .measured')[2].textContent) - z) < .05, startZ+5);
+    assert.deepEqual(sent,[['/api/move',{arm:'rm65',direction:'up',distance_mm:5,free_angle:false}]]);
+    assert.match(await page.locator('[data-arm=rm65] [role=status]').innerText(),/up 5 mm.*Accepted/);
+    await click('SG100 right hand Close by 5 percentage points');
+    await page.waitForFunction(() => document.querySelector('.gripper .measured').textContent === '95%');
+    assert.deepEqual(sent.at(-1),['/api/gripper',{arm:'sg100',delta_pct:-5}]);
     await click('SG100 right hand Close gripper');
     await page.waitForFunction(() => document.querySelector('.gripper .measured').textContent === '0%');
-    await click('Enlarge MuJoCo · Overview');
+    await click('Default pose');
+    await page.waitForFunction(z =>
+      document.querySelector('.gripper .measured').textContent === '100%' &&
+      Math.abs(Number(document.querySelectorAll('.axis-reading .measured')[2].textContent) - z) < .05, startZ);
+    assert.deepEqual(sent.at(-1),['/api/station/default',{confirmed:true}]);
+    await button('RM65 arm move Down 5 mm').hover();
+    await page.mouse.down();
+    const stop = page.waitForResponse('**/api/stop');
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    await stop;
+    assert.equal(sent.filter(([path]) => path === '/api/move').length,1);
+    assert.deepEqual(sent.at(-1),['/api/stop',{arm:'all'}]);
+    await click('Enlarge Simulated · MuJoCo');
     await page.locator('dialog[open]').waitFor();
     await page.keyboard.press('Escape');
     assert.deepEqual(errors, []);

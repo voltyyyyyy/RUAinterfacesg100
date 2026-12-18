@@ -192,6 +192,13 @@ function readout(container, label, units, min, max) {
 
 function makePanel(spec, index, caps) {
   const { id: arm, name } = spec;
+  const station = caps.name === 'RM65 + SG100';
+  const hand = station && arm === 'sg100';
+  const axisValues = [];
+  let pending = false;
+  let action = '';
+  let serial = 0;
+  let pressed = null;
   const el = $('#panel').content.firstElementChild.cloneNode(true);
   const q = selector => el.querySelector(selector);
   el.dataset.arm = arm;
@@ -204,7 +211,34 @@ function makePanel(spec, index, caps) {
   let step = caps.presets.Normal ?? Object.values(caps.presets)[0];
 
   function units() {
-    q('.units').textContent = (cartesian ? step.mm + ' mm · ' : '') + step.deg + '°';
+    q('.units').textContent = (cartesian && !station ? step.mm + ' mm · ' : '') +
+      (station ? (hand ? 'Finger joints' : 'Joints + wrist') : step.deg + '°');
+  }
+
+  async function singleStep(b, kind, args) {
+    if (pending || b.disabled) return;
+    const payload = { arm, ...args() };
+    const id = ++serial;
+    const delta = payload.delta_deg ?? payload.delta_pct;
+    const label = payload.joint ? 'J' + payload.joint : payload.direction || 'Opening';
+    const amount = kind === 'gripper' && delta == null ? payload.position_pct + '%' :
+      payload.distance_mm ? payload.distance_mm + ' mm' :
+      (delta > 0 ? '+' : '') + delta + (kind === 'gripper' ? '%' : '°');
+    action = '#' + id + ' ' + label + ' ' + amount;
+    pending = true;
+    q('[role=status]').textContent = action + ' · Sending';
+    el.querySelector('.last-step')?.classList.remove('last-step');
+    b.classList.add('last-step');
+    try {
+      const result = await api(kind, payload);
+      if (serial === id) action += result.accepted ? ' · Accepted' : ' · No change';
+    } catch (error) {
+      if (serial === id) action += ' · Check feedback';
+      notify(error);
+    } finally {
+      pending = false;
+      refreshStation();
+    }
   }
 
   function button(parent, label, kind, args, repeat = true) {
@@ -212,7 +246,18 @@ function makePanel(spec, index, caps) {
     b.setAttribute('aria-label', name + ' ' + label);
     b.dataset.op = kind;
     b.disabled = true;
-    input.bind(b, kind, args, repeat);
+    if (station) {
+      b.onpointerdown = () => { pressed = b; };
+      b.onpointercancel = () => { pressed = null; };
+      b.onclick = e => {
+        // A stop or lost focus during a slow pointer press cancels the release.
+        const valid = !e.detail || pressed === b;
+        pressed = null;
+        if (valid) singleStep(b, kind, args);
+      };
+      b.onkeydown = e => { if (e.repeat) e.preventDefault(); };
+      b.oncontextmenu = e => e.preventDefault();
+    } else input.bind(b, kind, args, repeat);
     parent.append(b);
     return b;
   }
@@ -248,11 +293,15 @@ function makePanel(spec, index, caps) {
     });
   for (const b of el.querySelectorAll('.presets button')) {
     const p = caps.presets[b.textContent];
-    b.title = [p.deg + '°', spec.cartesian && p.mm + ' mm', spec.gripper && p.grip + '% gripper']
+    b.title = [p.deg + '°', !station && spec.cartesian && p.mm + ' mm', spec.gripper && p.grip + '% gripper']
       .filter(Boolean).join(' · ');
+    if (station) {
+      b.textContent = p.deg + '°';
+      b.title = (hand ? 'Finger joints' : 'Arm joints and wrist') + ' · ' + b.textContent;
+      b.setAttribute('aria-label', name + ' step ' + b.textContent);
+    }
   }
 
-  const hand = arm === 'sg100' && caps.name === 'RM65 + SG100';
   let grid = q('.joint-grid');
   if (hand) {
     const strip = element('div', 'hand-source');
@@ -260,7 +309,9 @@ function makePanel(spec, index, caps) {
       const b = element('button', '', source);
       b.dataset.source = source.toLowerCase();
       b.onclick = () => {
+        if (b.getAttribute('aria-pressed') === 'true') return;
         input.release();
+        clearAction();
         api('hand/source', {source: b.dataset.source}).catch(notify);
       };
       strip.append(b);
@@ -270,8 +321,8 @@ function makePanel(spec, index, caps) {
       b.onclick = () => api('hand/enable', {}).catch(notify);
       strip.append(b);
     }
-    q('.toolbar').append(element('span', 'hand-health', 'Connecting…'));
-    q('.gripper strong').textContent = 'Whole hand';
+    q('.toolbar').append(element('span', 'hand-health', 'Loading…'));
+    q('.gripper strong').textContent = 'Opening';
     q('.gripper').title = 'Estimated opening along the open to closed pose';
     q('.stop').before(strip);
     q('.joints').before(q('.gripper'));
@@ -293,8 +344,33 @@ function makePanel(spec, index, caps) {
 
   const rotations = [];
   if (spec.cartesian) {
-    if (arm === 'rm65' && caps.name === 'RM65 + SG100') {
+    if (station) {
       q('.modes').remove();
+      q('.pad').replaceChildren();
+      q('.pad').classList.add('axis-pad');
+      q('.cartesian h3').replaceChildren('Move · mm', element('span', '', 'Base axes · target / measured'));
+      const distances = Object.values(caps.presets).map(p => p.mm).sort((a,b) => a-b);
+      for (const [axis, negative, positive] of [['X','Back','Forward'], ['Y','Right','Left'], ['Z','Down','Up']]) {
+        const row = element('div', 'axis-row');
+        q('.pad').append(row);
+        for (const sign of [-1,1]) {
+          const direction = sign < 0 ? negative : positive;
+          if (sign < 0) row.append(element('span', 'axis-direction', direction));
+          for (const distance of sign < 0 ? [...distances].reverse() : distances) {
+            const b = button(row, 'move ' + direction + ' ' + distance + ' mm', 'move',
+              () => ({ direction:direction.toLowerCase(), distance_mm:distance, free_angle:free.checked }));
+            b.textContent = (sign < 0 ? '−' : '+') + distance;
+            b.title = direction + ' ' + distance + ' mm';
+            b.dataset.distance = distance;
+          }
+          if (sign < 0) {
+            const center = element('div', 'axis-reading');
+            center.append(element('strong', '', axis));
+            axisValues.push(readout(center, name + ' ' + axis, ''));
+            row.append(center);
+          } else row.append(element('span','axis-direction', direction));
+        }
+      }
       units();
     } else choices(q('.modes'), name, ['Cartesian', 'Joints'], cartesian ? 'Cartesian' : 'Joints', mode => {
       input.release();
@@ -305,7 +381,7 @@ function makePanel(spec, index, caps) {
     });
     free.setAttribute('aria-label', name + ' free angle');
     free.onchange = () => input.release();
-    for (const label of ['Forward', 'Back', 'Left', 'Right', 'Up', 'Down']) {
+    if (!station) for (const label of ['Forward', 'Back', 'Left', 'Right', 'Up', 'Down']) {
       const direction = label.toLowerCase();
       const b = button(q('.pad'), 'move ' + label, 'move', () => ({
         direction, distance_mm: step.mm, free_angle: free.checked,
@@ -326,15 +402,35 @@ function makePanel(spec, index, caps) {
   if (spec.gripper) {
     const row = q('.gripper');
     grip = readout(row, name + ' gripper', '%', 0, 100);
-    for (const sign of [-1, 1]) {
-      const label = sign > 0 ? 'Gripper increase' : 'Gripper decrease';
-      const b = button(row, label, 'gripper', () => ({ delta_pct: step.grip * sign }));
-      b.className = 'sign';
-      b.append(icon(sign > 0 ? 'plus' : 'minus'));
-    }
-    for (const label of ['Open', 'Close']) {
-      button(row, label + ' gripper', 'gripper',
-        () => ({ position_pct: label === 'Open' ? 100 : 0 }), false).textContent = label;
+    if (hand) {
+      row.querySelector('.track').remove();
+      const increments = [...new Set(Object.values(caps.presets).map(p => p.grip))];
+      for (const sign of [-1,1]) {
+        const verb = sign < 0 ? 'Close' : 'Open';
+        function full() {
+          button(row, verb + ' gripper', 'gripper',
+            () => ({position_pct: sign < 0 ? 0 : 100}), false).textContent = verb + ' fully';
+        }
+        if (sign < 0) full();
+        for (const value of sign < 0 ? [...increments].reverse() : increments) {
+          const b = button(row, verb + ' by ' + value + ' percentage points', 'gripper',
+            () => ({delta_pct: sign * value}), false);
+          b.className = 'sign';
+          b.textContent = (sign < 0 ? '−' : '+') + value;
+        }
+        if (sign > 0) full();
+      }
+    } else {
+      for (const sign of [-1, 1]) {
+        const label = sign > 0 ? 'Gripper increase' : 'Gripper decrease';
+        const b = button(row, label, 'gripper', () => ({ delta_pct: step.grip * sign }));
+        b.className = 'sign';
+        b.append(icon(sign > 0 ? 'plus' : 'minus'));
+      }
+      for (const label of ['Open', 'Close']) {
+        button(row, label + ' gripper', 'gripper',
+          () => ({ position_pct: label === 'Open' ? 100 : 0 }), false).textContent = label;
+      }
     }
   } else {
     q('.gripper').remove();
@@ -345,6 +441,7 @@ function makePanel(spec, index, caps) {
     b.setAttribute('aria-label', (action === 'reset' ? 'Reset ' : 'Stop ') + name);
     b.onclick = () => {
       input.release();
+      clearAction();
       api(action, { arm }).catch(notify);
     };
   }
@@ -353,11 +450,21 @@ function makePanel(spec, index, caps) {
   $('#arms').append(el);
 
   const controls = el.querySelectorAll('[data-op]');
+  function clearAction() {
+    pressed = null;
+    serial++;
+    action = '';
+    el.querySelector('.last-step')?.classList.remove('last-step');
+  }
   function update(state = {}) {
-    if (!state.ready) input.release();
+    if (!state.ready) {
+      pressed = null;
+      input.release();
+    }
     controls.forEach(b => { b.disabled = !state.ready; });
     q('.reset').disabled = !state.ready || Boolean(state.busy);
     const { target, measured } = state;
+    axisValues.forEach((show,i) => show(target?.cartesian?.position_mm[i], measured?.cartesian?.position_mm[i]));
     const blocked = new Set([...(state.limit_joints ?? []), ...(state.blocked_joints ?? [])]);
     joints.forEach((render, i) => render(
       target?.joints_deg[i], measured?.joints_deg[i], blocked.has(i + 1)));
@@ -371,18 +478,28 @@ function makePanel(spec, index, caps) {
     if (grip) {
       grip(target?.gripper_pct, measured?.gripper_pct, !!state.grip_limit);
       const bar = q('.track div');
-      bar.style.width = Math.max(0, Math.min(target?.gripper_pct ?? 0, 100)) + '%';
-      bar.classList.toggle('limit', !!state.grip_limit);
+      if (bar) {
+        bar.style.width = Math.max(0, Math.min(target?.gripper_pct ?? 0, 100)) + '%';
+        bar.classList.toggle('limit', !!state.grip_limit);
+      }
     }
     const status = q('[role="status"]');
     const activity = state.holding ? 'Holding' : state.busy ? 'Moving' : '';
-    const message = state.reason || activity || state.message || (state.ready ? 'Ready' : 'Unavailable');
+    const receipt = action && state.ready ? action + (pending ? ' · Sending' : '') : '';
+    const message = state.reason || activity || receipt || state.message || (state.ready ? 'Ready' : 'Unavailable');
     if (message !== status.textContent) status.title = status.textContent = message;
     const position = measured?.cartesian?.position_mm ?? state.position_mm;
-    q('output').textContent = position
-      ? position.map((v, i) => 'XYZ'[i] + ' ' + Math.round(v)).join('  ') + ' mm' : '';
+    let feedback = '';
+    if (station && state.ready && target && measured) {
+      const gap = Math.max(...target.joints_deg.map((v,i) => Math.abs(v-measured.joints_deg[i])));
+      feedback = gap > .1 ? 'Max joint error ' + gap.toFixed(1) + '°' : 'Within 0.1°';
+      el.classList.toggle('tracking', gap > .1);
+    } else if (position) {
+      feedback = position.map((v, i) => 'XYZ'[i] + ' ' + Math.round(v)).join('  ') + ' mm';
+    }
+    if (q('output').textContent !== feedback) q('output').textContent = feedback;
   }
-  return { update, end: () => input.release() };
+  return { update, clearAction, end: () => { pressed = null; input.release(); } };
 }
 
 let panels = [];
@@ -392,13 +509,49 @@ const cameras = new Cameras(release);
 
 populateIcons(document);
 populateIcons($('#camera').content);
+let confirmReturn, returning = false;
+function cancelReturn() {
+  if (!confirmReturn) return;
+  clearTimeout(confirmReturn);
+  confirmReturn = null;
+  $('#reset span').textContent = 'Default pose';
+  $('#reset').setAttribute('aria-label', 'Default pose');
+}
+document.addEventListener('pointerdown', e => {
+  if (!e.target.closest('#reset')) cancelReturn();
+});
+window.addEventListener('blur', cancelReturn);
 $('#halt').onclick = () => {
+  cancelReturn();
   release();
+  panels.forEach(panel => panel.clearAction());
   api('stop', { arm: 'all' }).catch(notify);
 };
-$('#reset').onclick = () => {
+$('#reset').onclick = async e => {
   release();
-  api('reset', {}).catch(notify);
+  if (!document.body.classList.contains('station')) return api('reset', {}).catch(notify);
+  if (returning || !capabilities) return;
+  if (capabilities.mode === 'live') {
+    if (!confirmReturn) {
+      $('#reset span').textContent = 'Confirm return';
+      $('#reset').setAttribute('aria-label', 'Confirm return');
+      confirmReturn = setTimeout(cancelReturn, 6000);
+      return;
+    }
+    if (e.detail > 1) return;
+  }
+  cancelReturn();
+  returning = true;
+  $('#reset').disabled = true;
+  panels.forEach(panel => panel.clearAction());
+  try {
+    await api('station/default', {confirmed:true});
+  } catch (error) {
+    notify(error);
+  } finally {
+    returning = false;
+    refreshStation();
+  }
 };
 window.addEventListener('blur', release);
 window.addEventListener('pagehide', release);
@@ -420,7 +573,7 @@ function fitStation() {
     return;
   }
   const stacked = matchMedia('(max-width:900px) and (orientation:portrait)').matches;
-  const scale = Math.min(1, innerWidth / (stacked ? 475 : 955), innerHeight / (stacked ? 990 : 620));
+  const scale = Math.min(1, innerWidth / (stacked ? 490 : 970), innerHeight / (stacked ? 1010 : 620));
   body.style.zoom = scale;
   body.style.setProperty('--station-height', Math.floor(innerHeight / scale) + 'px');
 }
@@ -433,9 +586,13 @@ function initialize(caps) {
   $('#robot-name').title = caps.name;
   $('#arms').replaceChildren();
   panels = caps.arms.map((arm, i) => makePanel(arm, i, caps));
-  cameras.configure(caps.cameras);
-  $('#reset').hidden = !caps.reset;
-  $('#reset span').textContent = caps.arms.length === 1 ? 'Reset' : 'Reset all';
+  const station = document.body.classList.contains('station');
+  const simulated = station && caps.mode === 'simulator';
+  document.body.classList.toggle('simulated', simulated);
+  cameras.configure(caps.cameras, simulated);
+  $('#reset').hidden = !caps.reset && !station;
+  $('#reset span').textContent = station ? 'Default pose' : caps.arms.length === 1 ? 'Reset' : 'Reset all';
+  $('#reset').title = station ? (caps.mode === 'live' ? 'Return arm and hand to the first enabled pose. Check clearance and release any load first.' : 'Return arm and hand to their starting pose') : '';
   $('#reset').setAttribute('aria-label', $('#reset span').textContent);
 }
 
@@ -445,20 +602,32 @@ function render(state) {
   $('#mode').className = live ? 'live' : '';
   $('#mode').textContent = live ? 'Live control' : 'Simulator';
   panels.forEach((panel, i) => panel.update(state.arms[capabilities.arms[i].id]));
-  $('#reset').disabled = !Object.values(state.arms).every(arm => arm.ready && !arm.busy);
+  $('#reset').disabled = returning || !Object.values(state.arms).every(arm => arm.ready && !arm.busy);
+  if ($('#reset').disabled) cancelReturn();
   cameras.update(state.cameras);
 }
 
 function offline() {
+  cancelReturn();
   capabilities = null;
   cameras.pause();
-  panels.forEach(panel => panel.update({ reason: 'No connection' }));
+  const simulated = document.body.classList.contains('simulated');
+  panels.forEach(panel => panel.update({ reason: simulated ? 'Simulation unavailable' : 'No connection' }));
+  if ($('.hand-health')) $('.hand-health').textContent = 'Unavailable';
   $('#reset').disabled = true;
   $('#mode').className = 'offline';
-  $('#mode').textContent = 'Disconnected';
+  $('#mode').textContent = simulated ? 'Simulation unavailable' : 'Disconnected';
+}
+
+let timer, polling = false, requested = false;
+function refreshStation() {
+  if (polling) { requested = true; return; }
+  clearTimeout(timer);
+  poll();
 }
 
 async function poll() {
+  polling = true;
   try {
     if (!capabilities) {
       capabilities = await api('capabilities');
@@ -474,7 +643,8 @@ async function poll() {
       }
       const enable = $('.enable-hardware');
       if (enable) enable.hidden = info.enabled;
-      health.textContent = info.fault || (info.enabled ? 'Connected' : 'Read only') +
+      const status = state.mode === 'simulator' ? 'Simulated' : info.enabled ? 'Connected' : 'Read only';
+      health.textContent = info.fault || status +
         ' · ' + info.age_ms + ' ms';
       health.title = health.textContent;
       health.classList.toggle('limit', Boolean(info.fault));
@@ -484,6 +654,9 @@ async function poll() {
     if (capabilities) console.warn(error.message);
     offline();
   }
-  setTimeout(poll, !capabilities ? 950 : document.body.classList.contains('station') && !document.hidden ? 65 : 150);
+  polling = false;
+  timer = setTimeout(poll, !capabilities ? 950 : requested ? 0 :
+    document.body.classList.contains('station') && !document.hidden ? 65 : 150);
+  requested = false;
 }
 poll();

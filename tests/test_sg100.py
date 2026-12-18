@@ -62,9 +62,25 @@ class StationTest(unittest.TestCase):
         self.sim.q[:] = self.sim.goal
         self.assertNotEqual(self.sim.frame("overview").jpeg, before.jpeg)
 
+    def test_return_default(self):
+        start = self.sim.q.copy()
+        self.post("joint", arm="rm65", joint=1, delta_deg=5)
+        self.post("gripper", arm="sg100", position_pct=50)
+        self.assertEqual(
+            self.client.post("/api/station/default", json={}).status_code, 422
+        )
+        self.post("station/default", confirmed=True)
+        self.assertEqual(self.sim.goal.tolist(), start.tolist())
+
     def test_switch_and_stale(self):
         self.post("hold", arm="sg100", kind="joint", joint=1, delta_deg=1)
         self.post("hand/source", source="manus")
+        self.assertEqual(
+            self.client.post(
+                "/api/station/default", json={"confirmed": True}
+            ).status_code,
+            503,
+        )
         self.assertFalse(
             self.client.get("/api/state").json()["arms"]["sg100"]["holding"]
         )
@@ -172,6 +188,26 @@ class StationTest(unittest.TestCase):
             h.advance()
         sample.currents[0] = 0
         h.active = {"sg100", "rm65"}
+        h.default_pose = h.q.copy()
+        h.verified = True
+        h.fault = ""
+        h.deadline = time.monotonic() + 0.6
+        h.gate = Mock()
+        h.gate.command_limit_contract.apply.return_value.effective_canonical_rad = h.q[
+            6:
+        ]
+        h.goal[0] += 0.1
+        with self.assertRaises(AdapterError):
+            h.return_default()
+        with self.assertRaisesRegex(AdapterError, "Stale"):
+            h.return_default(confirmed=True)
+        self.assertFalse(h.sending)
+        h.arm.joint_state.return_value.received_monotonic_ns = time.monotonic_ns()
+        sample.received_monotonic_ns = time.monotonic_ns()
+        h.advance()
+        h.return_default(confirmed=True)
+        self.assertEqual(h.goal.tolist(), h.default_pose.tolist())
+        self.assertEqual(h.sending, {"rm65", "sg100"})
         h.deadline = 0
         with self.assertRaisesRegex(RuntimeError, "heartbeat"):
             h.advance()

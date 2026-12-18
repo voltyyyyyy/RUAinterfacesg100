@@ -111,7 +111,7 @@ class Hardware(Simulation):
 
     def render(self, view):
         with self.lock:
-            if len(self.valid) != 2 or time.monotonic()-self.stamp > .1:
+            if len(self.valid) != 2 or time.monotonic() - self.stamp > 0.1:
                 return None
         return super().render(view)
 
@@ -143,8 +143,38 @@ class Hardware(Simulation):
                     raise AdapterError("SG100 anchor rejected")
                 self.gate.set_enabled(True)
             self.active = set(PART)
+            if self.default_pose is None:
+                self.default_pose = self.q.copy()
             self.deadline = time.monotonic() + 0.6
             self.fault = ""
+
+    def return_default(self, confirmed=False):
+        with self.lock:
+            if (
+                not confirmed
+                or not self.enabled
+                or not self.verified
+                or self.default_pose is None
+            ):
+                raise AdapterError("Enable and confirm return to the session default")
+            if self.fault or time.monotonic() >= self.deadline:
+                raise AdapterError("Check hardware status and heartbeat")
+            self.lease.check()
+            try:
+                self.arm.validate_runtime_return_target(self.default_pose[:6])
+                limited = self.gate.command_limit_contract.apply(self.default_pose[6:])
+                if not np.allclose(
+                    limited.effective_canonical_rad,
+                    self.default_pose[6:],
+                    atol=1e-8,
+                    rtol=0,
+                ):
+                    raise ValueError("Hand target would be clamped")
+            except ValueError as exc:
+                raise AdapterError("Default pose exceeds hardware limits") from exc
+            # Use the regular guarded senders and keep Stop all interruptible.
+            super().return_default(confirmed)
+            self.sending.update(PART)
 
     def check(self, arm):
         super().check(arm)

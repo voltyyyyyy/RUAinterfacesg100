@@ -24,6 +24,10 @@ class InputSource(Model):
     source: Literal["manual", "manus"]
 
 
+class ReturnDefault(Model):
+    confirmed: Literal[True]
+
+
 class State(Model):
     mode: str
     arms: dict[str, ArmState]
@@ -72,6 +76,16 @@ def create_app(adapter: RobotAdapter | None = None) -> FastAPI:
         return adapter.capabilities
 
     if hasattr(adapter, "switch") and "sg100" in control.arms:
+        @app.post("/api/station/default")
+        def return_default(request: ReturnDefault):
+            with control.lock:
+                if control.holds:
+                    raise HTTPException(409, "Release active holds before returning")
+                adapter.return_default(request.confirmed)
+                for key in control.messages:
+                    control.messages[key] = ""
+                return {"accepted": True}
+
         @app.get("/api/hand")
         def hand_status():
             return adapter.status()

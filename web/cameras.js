@@ -20,8 +20,11 @@ export class Cameras {
     $('#next').onclick = () => this.page(this.start + pageSize);
   }
 
-  configure(cameras) {
-    this.cameras = cameras;
+  configure(cameras, simulated = false) {
+    this.simulated = simulated;
+    this.cameras = simulated ? cameras.map(camera => ({
+      ...camera, name: 'Simulated · ' + (camera.id === 'overview' ? 'MuJoCo' : camera.name),
+    })) : cameras;
     $('#cameras').hidden = !cameras.length;
     $('#pages').hidden = cameras.length <= pageSize;
     this.page(0);
@@ -36,6 +39,7 @@ export class Cameras {
     $('#pages output').textContent = (start + 1) + '–' + Math.min(start + pageSize, count) + ' / ' + count;
     this.views = this.cameras.slice(start, start + pageSize).map(({ id, name, depth }) => {
       const button = $('#camera').content.firstElementChild.cloneNode(true);
+      if (this.simulated) button.querySelector('.cam-label svg')?.remove();
       const img = button.querySelector('img');
       button.querySelector('.cam-label span').textContent = name;
       button.setAttribute('aria-label', 'Enlarge ' + name);
@@ -55,7 +59,8 @@ export class Cameras {
     if (document.hidden) return;
     for (const { button, img, id, depth } of this.views) {
       const info = state[id];
-      button.querySelector('.fps').textContent = info?.ok ? (depth && info.depth ? 'Depth · ' : '') + Math.round(info.fps) + ' FPS' : 'Offline';
+      const frame = document.body.classList.contains('station') ? '#' + info?.sequence + ' · ' : '';
+      button.querySelector('.fps').textContent = info?.ok ? frame + (depth && info.depth ? 'Depth · ' : '') + Math.round(info.fps) + ' FPS' : this.simulated ? 'Waiting' : 'Offline';
       button.classList.toggle('waiting', !info?.ok);
       if (!info?.ok) {
         img.removeAttribute('src');
@@ -71,7 +76,7 @@ export class Cameras {
     for (const { img, button } of this.views) {
       img.removeAttribute('src');
       button.classList.add('waiting');
-      button.querySelector('.fps').textContent = 'Offline';
+      button.querySelector('.fps').textContent = this.simulated ? 'Paused' : 'Offline';
     }
   }
 

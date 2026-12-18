@@ -234,6 +234,7 @@ class Simulation(RobotAdapter):
             ),
         )
         self.q = np.r_[np.deg2rad([-12, -42, -88, 0, 35, 90]), OPEN]
+        self.default_pose = None if self.live else self.q.copy()
         self.goal = self.q.copy()
         self.limiter = trajectory.JointTrajectorySafetyLimiter(
             self.lo[:6], self.hi[:6], 0.8, 3, 0
@@ -399,6 +400,14 @@ class Simulation(RobotAdapter):
                 "age_ms": round((time.monotonic() - self.stamp) * 1000),
                 "enabled": not self.live or self.enabled,
             }
+
+    def return_default(self, confirmed=False):
+        with self.lock:
+            if self.default_pose is None or (self.live and not confirmed):
+                raise AdapterError("Default pose unavailable or unconfirmed")
+            for arm in PART:
+                self.check(arm)
+            self.goal[:] = self.default_pose
 
     def stop(self, arm):
         with self.lock:
