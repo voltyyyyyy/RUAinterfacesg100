@@ -105,7 +105,7 @@ class ArmJSON:
 
     def move(self, joint, target):
         reply = self.request("movej", joint=[round(v * 1000) for v in target],
-                             v=5, r=0, trajectory_connect=0)
+                             v=15, r=0, trajectory_connect=0)
         if reply.get("receive_state") is False and self.settled():
             raise JogRefused("RM65 declined move")
         if reply.get("receive_state") is not True:

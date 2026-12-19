@@ -103,8 +103,10 @@ class Direct(RobotAdapter):
             if time.monotonic() - start > .1 or len(q) != len(specs):
                 raise AdapterError("Stale or incomplete joint feedback")
             for i, (j, v) in enumerate(zip(specs, q), 1):
-                if not j.min_deg <= v <= j.max_deg:
-                    raise AdapterError(f"J{i} feedback {v:.3f}° outside {j.min_deg:g}° to {j.max_deg:g}°")
+                # Relaxed fingers can be pushed back past zero without a command.
+                low = -10 if arm == "sg100" and j.min_deg == 0 else j.min_deg
+                if not low <= v <= j.max_deg:
+                    raise AdapterError(f"J{i} feedback {v:.3f}° outside {low:g}° to {j.max_deg:g}°")
             return q
         except HandIdle:
             if arm in self.targets:
@@ -202,6 +204,11 @@ class Direct(RobotAdapter):
         i = joint - 1
         waypoint = measured.copy()
         waypoint[i] = min(measured[i]+1, max(measured[i]-1, destination))
+        if waypoint[i] < self.arms[arm].joints[i].min_deg:
+            self.targets.pop(arm, None)
+            if isinstance(self.devices[arm], Hand):
+                self.devices[arm].release()
+            raise JogRefused("Let the finger return within 1° of its minimum")
         try:
             self.devices[arm].move(joint, waypoint)
         except JogRefused as exc:
