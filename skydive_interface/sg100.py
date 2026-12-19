@@ -249,7 +249,6 @@ class Simulation(RobotAdapter):
         self.pool = ThreadPoolExecutor(1)
         self.renderer = None
         self.cache = {}
-        self.mask_cameras = {}
         self.worker = Thread(target=self.run, daemon=True)
         self.worker.start()
 
@@ -433,10 +432,7 @@ class Simulation(RobotAdapter):
             self.cache[view] = (q, frame)
             return frame
         if self.renderer is None:
-            from .processed import context_lock
-
-            with context_lock:
-                self.renderer = mj.Renderer(self.model, height=360, width=480)
+            self.renderer = mj.Renderer(self.model, height=360, width=480)
             self.scene = mj.MjData(self.model)
         self.scene.qpos[:] = q
         mj.mj_forward(self.model, self.scene)
@@ -448,19 +444,6 @@ class Simulation(RobotAdapter):
         self.cache[view] = (q, frame)
         return frame
 
-    def render_classes(self, view):
-        from .processed import MaskCamera
-
-        if self.live:
-            raise AdapterError("Class rendering requires simulation")
-        with self.lock:
-            if self.ended.is_set():
-                raise AdapterError("Simulator closed")
-            if view not in self.mask_cameras:
-                self.mask_cameras[view] = MaskCamera(VIEWS[view])
-            camera = self.mask_cameras[view]
-        return camera.capture(self)
-
     def frame(self, camera):
         return self.pool.submit(self.render, camera).result()
 
@@ -471,6 +454,3 @@ class Simulation(RobotAdapter):
         if self.renderer:
             self.pool.submit(self.renderer.close).result()
         self.pool.shutdown()
-        for camera in self.mask_cameras.values():
-            camera.close()
-        self.mask_cameras.clear()

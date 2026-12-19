@@ -12,17 +12,7 @@ browser tab. Keep Terminal open. Missing or ambiguous devices select simulation.
 To skip device discovery entirely, run `bash "Start RUA.command" --sim`.
 Stop the server with Control-C. Git pull only updates files. Relaunch after updating.
 
-## Simulator-only processed cameras
-
-Double-click **Start Agent Cameras.command** to see the flat class view.
-This entry point never discovers, enables or connects hardware. It serves
-head and wrist concurrently. See the [camera usage and benchmark](../README.md#processed-cameras-for-an-agent)
-for URLs and test options.
-
-## Physical cameras without motion
-
-Use the [perception-only launcher](perception.md) with a trained Core ML
-model or calibrated scene colors. No physical robot drivers are required.
+Run `bash "Start RUA.command" --check-cameras` to check RGB delivery from the D455 and D405 without starting the robot controller.
 
 ## Experimental hardware profile
 

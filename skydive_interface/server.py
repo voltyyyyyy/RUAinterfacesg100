@@ -20,6 +20,11 @@ from .video import DepthCapture, Video, VideoStatus
 WEB = Path(__file__).resolve().parent.parent / "web"
 
 
+class DeviceAction(Model):
+    arm: Literal["rm65", "sg100"]
+    action: Literal["enable", "disable", "retry"]
+
+
 class InputSource(Model):
     source: Literal["manual", "manus"]
 
@@ -34,19 +39,12 @@ class State(Model):
     cameras: dict[str, VideoStatus]
 
 
-def create_app(adapter: RobotAdapter | None = None) -> FastAPI:
+def create_app(adapter: RobotAdapter | None = None, sg100_reader=None, realman_reader=None) -> FastAPI:
     if adapter is None:
         from .simulator import Simulator
         adapter = Simulator()
     control = Control(adapter)
     videos = {c.id: Video(adapter, c) for c in adapter.capabilities.cameras}
-    if adapter.capabilities.mode == "simulator" and adapter.capabilities.name == "RM65 + SG100":
-        from .agent_camera import ClassSource, ClassVideo
-
-        masks = ClassSource(adapter)
-        for key in ("head", "right_wrist"):
-            camera_spec = videos[key].camera.model_copy(update={"fps": 30, "depth": False})
-            videos[key] = ClassVideo(masks, camera_spec)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -61,6 +59,24 @@ def create_app(adapter: RobotAdapter | None = None) -> FastAPI:
             control.close()
 
     app = FastAPI(title="SkyDive Robot Use Agent Interface", version="1.0.0", lifespan=lifespan)
+
+    @app.get("/api/sg100-sdk")
+    def sg100_sdk_status():
+        if sg100_reader is None: return {"status": "not configured"}
+        try:
+            sample = sg100_reader.snapshot()
+            if sample is None: return {"status": "waiting for callback"}
+            return {"status": "sample", "ids": sample.ids, "modes": sample.modes, "positions": sample.positions, "age_ms": sample.age_ms}
+        except RuntimeError:
+            return {"status": "unavailable"}
+    @app.get("/api/realman-sdk")
+    def realman_sdk_status():
+        if realman_reader is None: return {"status": "not configured"}
+        try:
+            return {"status": "sample", "state": realman_reader.snapshot()}
+        except RuntimeError:
+            return {"status": "unavailable"}
+
 
     @app.exception_handler(AdapterError)
     async def unavailable(request: Request, exc: AdapterError):
@@ -78,9 +94,22 @@ def create_app(adapter: RobotAdapter | None = None) -> FastAPI:
             return JSONResponse(status_code=403, content={"detail": "Use a same-origin request"})
         return await call_next(request)
 
+    if adapter.capabilities.ui_control:
+        @app.post("/api/device")
+        def device(command: DeviceAction):
+            with control.lock:
+                control.arm(command.arm)
+                if command.action != "enable":
+                    control.holds.pop(command.arm, None)
+                adapter.configure(command.arm, command.action)
+                control.messages[command.arm] = ""
+                return {"accepted": True}
+
     @app.get("/api/capabilities")
     def capabilities() -> Capabilities:
-        return adapter.capabilities
+        return adapter.capabilities.model_copy(update={
+            "diagnostics": sg100_reader is not None or realman_reader is not None,
+        })
 
     if hasattr(adapter, "switch") and "sg100" in control.arms:
         @app.post("/api/station/default")
@@ -153,7 +182,13 @@ def create_app(adapter: RobotAdapter | None = None) -> FastAPI:
     @app.post("/api/stop")
     def stop(selection: Stop = Stop()):
         """Stop an arm or all arms. A hold_id selects only the corresponding hold."""
-        return control.stop(selection.arm, selection.hold_id)
+        with control.lock:
+            result = control.stop(selection.arm, selection.hold_id)
+            if adapter.capabilities.ui_control and not selection.hold_id:
+                keys = control.arms if selection.arm in ("both", "all") else [selection.arm]
+                with adapter.lock:
+                    adapter.armed.difference_update(keys)
+            return result
 
     @app.post("/api/reset")
     def reset(selection: Selection = Selection()):

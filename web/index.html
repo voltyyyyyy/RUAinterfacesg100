@@ -9,6 +9,37 @@
     <script src="/web/app.js" type="module"></script>
   </head>
   <body>
+    <svg id="camera-effects" aria-hidden="true" focusable="false">
+      <defs>
+        <!-- Match the backlit D405 preview to the overhead DH camera. -->
+        <filter id="d405-wb" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+          <feComponentTransfer>
+            <feFuncR type="linear" slope="1.43" intercept="-.04"/>
+            <feFuncB type="linear" intercept="-.082"/>
+          </feComponentTransfer>
+          <feComponentTransfer>
+            <feFuncR type="table" tableValues="0 .14 .43 .68 .81 .89 .94 .975 1"/>
+            <feFuncG type="table" tableValues="0 .14 .43 .68 .81 .89 .94 .975 1"/>
+            <feFuncB type="table" tableValues="0 .14 .43 .68 .81 .89 .94 .975 1"/>
+          </feComponentTransfer>
+        </filter>
+        <filter id="render-look" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+          <feGaussianBlur stdDeviation="0.65" edgeMode="duplicate"/>
+          <feColorMatrix type="saturate" values="0.74" result="soft"/>
+          <!-- Simplify shading without shifting hues at color boundaries. -->
+          <feColorMatrix type="saturate" values="0" result="light"/>
+          <feComponentTransfer>
+            <feFuncR type="discrete" tableValues=".06 .12 .18 .24 .30 .36 .42 .48 .54 .60 .66 .72 .78 .84 .90 .96"/>
+            <feFuncG type="discrete" tableValues=".06 .12 .18 .24 .30 .36 .42 .48 .54 .60 .66 .72 .78 .84 .90 .96"/>
+            <feFuncB type="discrete" tableValues=".06 .12 .18 .24 .30 .36 .42 .48 .54 .60 .66 .72 .78 .84 .90 .96"/>
+          </feComponentTransfer>
+          <feComposite in2="light" operator="arithmetic" k2=".72" k3="-.72" k4=".5" result="shift"/>
+          <feComposite in="soft" in2="shift" operator="arithmetic" k2="1" k3="1" k4="-.5"/>
+          <!-- Keep fine edges from the original frame. -->
+          <feComposite in2="SourceGraphic" operator="arithmetic" k2=".68" k3=".32"/>
+        </filter>
+      </defs>
+    </svg>
     <header>
       <div class="wrap header">
         <h1>
@@ -20,6 +51,8 @@
           SkyDive
         </h1>
         <span id="robot-name"></span>
+        <button id="camera-look" class="camera-look" hidden aria-pressed="true"
+                title="Toggle render styling on live RGB views">Render look</button>
         <span id="mode" role="status">Loading…</span>
         <button id="reset" hidden><i data-icon="reset"></i><span>Reset</span></button>
         <button id="halt"><i data-icon="stop"></i>Stop all <kbd>Esc</kbd></button>
@@ -36,6 +69,11 @@
         <div class="views"></div>
       </section>
       <div id="arms"></div>
+      <div id="diagnostics" hidden>
+      <section aria-label="SG100 SDK read-only"><h2>SG100 SDK (read-only)</h2><pre id="sg100-status">Not configured</pre></section>
+      <section aria-label="RealMan JSON read-only"><h2>RealMan JSON (read-only)</h2><pre id="realman-status">Not configured</pre></section>
+      SG100 SDK and RealMan JSON panels are status-only; control widgets still use the simulator.
+      </div>
       <footer>
         <span><strong>Click</strong> to step · <strong>Hold</strong> to repeat · <strong>Esc</strong> stops all arms</span>
         <span>Target above measured · <strong class="limit">Red</strong> marks a limit</span>
@@ -51,6 +89,8 @@
           <button data-mode="pair">RGB + depth</button>
           <button data-mode="depth">Depth</button>
         </div>
+        <button id="detail-look" class="camera-look" hidden aria-pressed="true"
+                title="Toggle render styling on live RGB views">Render look</button>
         <button id="close" autofocus>Close <i data-icon="close"></i></button>
       </div>
       <canvas id="enlarged" aria-label="Enlarged camera view"></canvas>

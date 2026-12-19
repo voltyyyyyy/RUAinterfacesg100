@@ -1,0 +1,3 @@
+-r requirements.txt
+pyserial==3.5
+Robotic_Arm==1.1.7; sys_platform != "darwin"

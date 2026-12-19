@@ -8,6 +8,13 @@ export class Cameras {
   constructor(release) {
     this.views = [];
     this.release = release;
+    this.look = $('#camera-look');
+    this.detailLook = $('#detail-look');
+    this.look.onclick = this.detailLook.onclick = () => {
+      const enabled = this.look.getAttribute('aria-pressed') !== 'true';
+      for (const button of [this.look, this.detailLook]) button.setAttribute('aria-pressed', enabled);
+      document.body.classList.toggle('render-look', enabled);
+    };
     this.dialog = $('dialog');
     this.dialog.onclose = () => {
       clearInterval(this.timer);
@@ -20,7 +27,11 @@ export class Cameras {
     $('#next').onclick = () => this.page(this.start + pageSize);
   }
 
-  configure(cameras, simulated = false) {
+  configure(cameras, simulated, live) {
+    // The SG100 overview stays in MuJoCo even when the physical cameras are live.
+    this.liveViews = new Set(live ? cameras.filter(c => c.id !== 'overview').map(c => c.id) : []);
+    this.look.hidden = !this.liveViews.size;
+    document.body.classList.toggle('render-look', live && this.look.getAttribute('aria-pressed') === 'true');
     this.simulated = simulated;
     this.cameras = simulated ? cameras.map(camera => ({
       ...camera, name: 'Simulated · ' + (camera.id === 'overview' ? 'MuJoCo' : camera.name),
@@ -41,6 +52,8 @@ export class Cameras {
       const button = $('#camera').content.firstElementChild.cloneNode(true);
       if (this.simulated) button.querySelector('.cam-label svg')?.remove();
       const img = button.querySelector('img');
+      img.classList.toggle('live-rgb', this.liveViews.has(id));
+      img.classList.toggle('d405-wb', id === 'd405' && this.liveViews.has(id));
       button.querySelector('.cam-label span').textContent = name;
       button.setAttribute('aria-label', 'Enlarge ' + name);
       button.onclick = () => {
@@ -85,6 +98,9 @@ export class Cameras {
     this.expanded = img;
     $('#view-title').textContent = name;
     const canvas = $('#enlarged');
+    canvas.classList.toggle('live-rgb', this.liveViews.has(id));
+    canvas.classList.toggle('d405-wb', img.classList.contains('d405-wb'));
+    this.detailLook.hidden = !this.liveViews.has(id);
     const context = canvas.getContext('2d');
     // Reuse the displayed stream at its original resolution.
     const draw = () => {

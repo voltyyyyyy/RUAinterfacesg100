@@ -70,7 +70,7 @@ function notify(error) {
 
 // One outstanding gesture per arm. Keep a hold token scoped to this press so a
 // late pointer release can never stop a subsequent hold or the other arm.
-function gestures(arm, timeout) {
+function gestures(arm, timeout, jog = api) {
   let press;
   const renewDelay = Math.min(120, timeout / 4);
 
@@ -89,7 +89,7 @@ function gestures(arm, timeout) {
     clearTimeout(old.timer);
     old.button.classList.remove('pressing');
     if (old.token) stopHold(old.token);
-    else if (click && !old.started) api(old.kind, old.payload).catch(notify);
+    else if (click && !old.started) jog(old.kind, old.payload).catch(notify);
   }
 
   async function hold(job) {
@@ -132,7 +132,8 @@ function gestures(arm, timeout) {
       button.classList.add('pressing');
       const job = { id: e.pointerId, button, kind, payload: payload() };
       press = job;
-      if (repeat) job.timer = setTimeout(() => hold(job), 300);
+      const single = button.dataset.single && Math.abs(job.payload.delta_deg) > 1;
+      if (repeat && !single) job.timer = setTimeout(() => hold(job), 300);
     };
     button.onpointerup = e => {
       if (press?.id === e.pointerId) release(true);
@@ -142,7 +143,7 @@ function gestures(arm, timeout) {
     };
     // Keyboard, screen reader and semantic clicks have no pointer sequence.
     button.onclick = e => {
-      if (e.detail === 0 && !press) api(kind, payload()).catch(notify);
+      if (e.detail === 0 && !press) jog(kind, payload()).catch(notify);
     };
     button.onkeydown = e => { if (e.repeat) e.preventDefault(); };
   }
@@ -165,7 +166,7 @@ function choices(group, name, labels, initial, onChange) {
   select(initial);
 }
 
-const format = (n, units) => Number.isFinite(n) ? Number(n.toFixed(2)) + units : '—';
+const format = (n, units) => Number.isFinite(n) ? Number(n.toFixed(capabilities?.ui_control ? 3 : 2)) + units : '—';
 const atLimit = (value, lower, upper) =>
   Number.isFinite(value) && (value <= lower + 1e-6 || value >= upper - 1e-6);
 
@@ -205,12 +206,24 @@ function makePanel(spec, index, caps) {
   el.setAttribute('aria-label', name);
   q('h2 span').textContent = name;
   q('h2').title = name;
-  const input = gestures(arm, caps.hold_timeout_ms);
+  async function jog(kind, payload) {
+    try {
+      const result = await api(kind, payload);
+      if (!result.accepted && result.message) notify(result.message);
+    } finally {
+      refreshStation();
+    }
+  }
+  const input = gestures(arm, caps.hold_timeout_ms, caps.ui_control ? jog : api);
   const free = q('.toggle input');
   let cartesian = Boolean(spec.cartesian && index === 0);
   let step = caps.presets.Normal ?? Object.values(caps.presets)[0];
 
   function units() {
+    if (caps.ui_control) {
+      q('.units').textContent = caps.single_step || step.deg > 1 ? 'Single step 虚拟的' : 'Hold to repeat';
+      return;
+    }
     q('.units').textContent = (cartesian && !station ? step.mm + ' mm · ' : '') +
       (station ? (hand ? 'Finger joints' : 'Joints + wrist') : step.deg + '°');
   }
@@ -248,8 +261,9 @@ function makePanel(spec, index, caps) {
     const b = element('button', '');
     b.setAttribute('aria-label', name + ' ' + label);
     b.dataset.op = kind;
+    if (caps.ui_control) b.dataset.single = "true";
     b.disabled = true;
-    if (station) {
+    if (station || caps.single_step) {
       b.onpointerdown = () => { pressed = b; };
       b.onpointercancel = () => { pressed = null; };
       b.onclick = e => {
@@ -274,6 +288,10 @@ function makePanel(spec, index, caps) {
     for (const sign of [-1, 1]) {
       const verb = sign > 0 ? 'increase' : 'decrease';
       const b = button(row, label + ' ' + verb, kind, () => ({ ...params, delta_deg: step.deg * sign }));
+      if (caps.ui_control && kind === 'joint') {
+        b.dataset.joint = params.joint;
+        b.dataset.direction = sign;
+      }
       b.append(icon(sign > 0 ? 'plus' : 'minus'));
       const effect = sign > 0 ? joint?.positive_label : joint?.negative_label;
       if (effect) {
@@ -284,7 +302,7 @@ function makePanel(spec, index, caps) {
       }
     }
     parent.append(row);
-    if (!station || !joint) return update;
+    if ((!station && !caps.single_step) || !joint) return update;
     const buttons = [...row.querySelectorAll('button')];
     return (goal, actual, limited) => {
       update(goal, actual, limited);
@@ -300,7 +318,11 @@ function makePanel(spec, index, caps) {
     };
   }
 
-  const presetNames = Object.keys(caps.presets);
+  const presetNames = Object.keys(caps.presets).filter(key => {
+    const degrees = caps.presets[key].deg;
+    if (caps.single_step && arm === 'sg100' && degrees < 3) return false;
+    return spec.max_step_deg == null || degrees <= spec.max_step_deg;
+  });
   choices(q('.presets'), name, presetNames, presetNames.includes('Normal') ? 'Normal' : presetNames[0],
     selected => {
       input.release();
@@ -311,9 +333,9 @@ function makePanel(spec, index, caps) {
     const p = caps.presets[b.textContent];
     b.title = [p.deg + '°', !station && spec.cartesian && p.mm + ' mm', spec.gripper && p.grip + '% gripper']
       .filter(Boolean).join(' · ');
-    if (station) {
+    if (station || caps.ui_control) {
       b.textContent = p.deg + '°';
-      b.title = (hand ? 'Finger joints' : 'Arm joints and wrist') + ' · ' + b.textContent;
+      b.title = (arm === 'sg100' ? 'Finger joints' : 'Arm joints and wrist') + ' · ' + b.textContent;
       b.setAttribute('aria-label', name + ' step ' + b.textContent);
     }
   }
@@ -465,6 +487,27 @@ function makePanel(spec, index, caps) {
   populateIcons(el);
   $('#arms').append(el);
 
+  let enable, retry;
+  if (caps.ui_control) {
+    enable = element('button', 'device-enable', 'Enable');
+    enable.disabled = true;
+    retry = element('button', 'device-retry', 'Reconnect');
+    q('.stop').before(retry, enable);
+    async function device(action) {
+      input.release();
+      clearAction();
+      enable.disabled = retry.disabled = true;
+      try {
+        await api('device', {arm, action});
+      } catch (error) {
+        notify(error);
+      } finally {
+        retry.disabled = false;
+      }
+    }
+    enable.onclick = () => device(enable.dataset.action);
+    retry.onclick = () => device('retry');
+  }
   const controls = el.querySelectorAll('[data-op]');
   function clearAction() {
     pressed = null;
@@ -477,7 +520,17 @@ function makePanel(spec, index, caps) {
       pressed = null;
       input.release();
     }
-    controls.forEach(b => { b.disabled = !state.ready; });
+    if (enable) {
+      enable.dataset.action = state.ready ? 'disable' : 'enable';
+      enable.textContent = state.ready ? 'Disable' : 'Enable';
+      const stoppedHand = state.reason === 'Hand stopped · Enable for joint feedback';
+      enable.disabled = !stoppedHand && (!state.measured || (!state.ready && !state.reason?.endsWith('Motion disabled')));
+      retry.hidden = !!state.ready;
+    }
+    controls.forEach(b => {
+      const blocked = state.blocked_directions?.[b.dataset.joint];
+      b.disabled = !state.ready || (caps.single_step && state.busy) || (blocked === Number(b.dataset.direction) && !b.classList.contains('pressing'));
+    });
     q('.reset').disabled = !state.ready || Boolean(state.busy);
     const { target, measured } = state;
     axisValues.forEach((show,i) => show(target?.cartesian?.position_mm[i], measured?.cartesian?.position_mm[i]));
@@ -489,6 +542,10 @@ function makePanel(spec, index, caps) {
     limit.textContent = Array.from(blocked, n => spec.joints[n - 1]?.name).join(', ') + ' limit';
     limit.title = limit.textContent;
     if (hand && blocked.size) limit.textContent = blocked.size + ' at range boundary';
+    if (caps.single_step && arm === 'sg100' && blocked.size) {
+      const labels = Array.from(blocked, n => 'J' + n + (state.limit_joints?.includes(n) ? ' limit' : ' blocked'));
+      limit.title = limit.textContent = labels.join(', ');
+    }
     rotations.forEach((render, i) => render(
       target?.cartesian?.rpy_deg[i], measured?.cartesian?.rpy_deg[i] ?? state.rpy_deg?.[i]));
     if (grip) {
@@ -506,9 +563,13 @@ function makePanel(spec, index, caps) {
     if (message !== status.textContent) status.title = status.textContent = message;
     const position = measured?.cartesian?.position_mm ?? state.position_mm;
     let feedback = '';
-    if (station && state.ready && target && measured) {
+    if ((station || caps.ui_control) && state.ready && target && measured) {
       const gap = Math.max(...target.joints_deg.map((v,i) => Math.abs(v-measured.joints_deg[i])));
-      feedback = gap > .1 ? 'Max joint error ' + gap.toFixed(1) + '°' : 'Within 0.1°';
+      if (caps.single_step && arm === 'sg100') {
+        feedback = state.busy ? gap.toFixed(1) + '° remaining' : '';
+      } else {
+        feedback = gap > .1 ? 'Max joint error ' + gap.toFixed(1) + '°' : 'Within 0.1°';
+      }
       el.classList.toggle('tracking', gap > .1);
     } else if (position) {
       feedback = position.map((v, i) => 'XYZ'[i] + ' ' + Math.round(v)).join('  ') + ' mm';
@@ -598,6 +659,11 @@ window.addEventListener('resize', fitStation);
 function initialize(caps) {
   document.body.classList.toggle('station', caps.name === 'RM65 + SG100');
   fitStation();
+  document.body.classList.toggle('direct', !!caps.ui_control);
+  if (caps.single_step) $('footer span').textContent = 'One click per move · Wait for feedback · Esc stops and disables all devices';
+  else if (caps.ui_control) $('footer span').textContent = 'Hold to repeat up to 1° · Larger steps run once · Esc stops all';
+  $('#diagnostics').hidden = !caps.diagnostics || caps.mode === 'live';
+  document.body.classList.toggle('preview', caps.name.startsWith('Preview · '));
   $('#robot-name').textContent = caps.name;
   $('#robot-name').title = caps.name;
   $('#arms').replaceChildren();
@@ -605,21 +671,32 @@ function initialize(caps) {
   const station = document.body.classList.contains('station');
   const simulated = station && caps.mode === 'simulator';
   document.body.classList.toggle('simulated', simulated);
-  cameras.configure(caps.cameras, simulated);
+  cameras.configure(caps.cameras, simulated, caps.mode === 'live');
   $('#reset').hidden = !caps.reset && !station;
   $('#reset span').textContent = station ? 'Default pose' : caps.arms.length === 1 ? 'Reset' : 'Reset all';
   $('#reset').title = station ? (caps.mode === 'live' ? 'Return arm and hand to the first enabled pose. Check clearance and release any load first.' : 'Return arm and hand to their starting pose') : '';
   $('#reset').setAttribute('aria-label', $('#reset span').textContent);
 }
 
+function showMode(label, className) {
+  const mode = $('#mode');
+  // Preserve browser translations while the underlying mode stays the same.
+  if (mode.dataset.label === label && mode.className === className) return;
+  mode.dataset.label = label;
+  mode.className = className;
+  mode.textContent = label;
+}
+
 function render(state) {
   if (state.mode !== capabilities.mode) throw Error('The control mode changed');
   const live = state.mode === 'live';
-  $('#mode').className = live ? 'live' : '';
-  $('#mode').textContent = live ? 'Live control' : 'Simulator';
+  const locked = capabilities.ui_control && !Object.values(state.arms).some(a => a.ready);
+  const readOnly = locked || document.body.classList.contains('preview');
+  showMode(readOnly ? 'Read only' : live ? 'Live control' : 'Simulator', live ? 'live' : '');
   panels.forEach((panel, i) => panel.update(state.arms[capabilities.arms[i].id]));
-  $('#reset').disabled = returning || !Object.values(state.arms).every(arm => arm.ready && !arm.busy);
-  if ($('#reset').disabled) cancelReturn();
+  const disabled = returning || !Object.values(state.arms).every(arm => arm.ready && !arm.busy);
+  if ($('#reset').disabled !== disabled) $('#reset').disabled = disabled;
+  if (disabled) cancelReturn();
   cameras.update(state.cameras);
 }
 
@@ -631,8 +708,7 @@ function offline() {
   panels.forEach(panel => panel.update({ reason: simulated ? 'Simulation unavailable' : 'No connection' }));
   if ($('.hand-health')) $('.hand-health').textContent = 'Unavailable';
   $('#reset').disabled = true;
-  $('#mode').className = 'offline';
-  $('#mode').textContent = simulated ? 'Simulation unavailable' : 'Disconnected';
+  showMode(simulated ? 'Simulation unavailable' : 'Disconnected', 'offline');
 }
 
 let timer, polling = false, requested = false;
@@ -672,7 +748,11 @@ async function poll() {
   }
   polling = false;
   timer = setTimeout(poll, !capabilities ? 950 : requested ? 0 :
-    document.body.classList.contains('station') && !document.hidden ? 65 : 150);
+    (document.body.classList.contains('station') || capabilities.ui_control) && !document.hidden ? 65 : 150);
   requested = false;
 }
 poll();
+async function pollSdk() { const el = document.querySelector('#sg100-status'); try { const response = await fetch('/api/sg100-sdk', {cache: 'no-store'}); if (!response.ok) throw new Error('unavailable'); const data = await response.json(); el.textContent = data.status === 'sample' ? JSON.stringify(data, null, 2) : data.status; } catch (_) { el.textContent = 'unavailable'; } finally { setTimeout(pollSdk, 1000); } }
+pollSdk();
+async function pollRealmanSdk() { const el = document.querySelector('#realman-status'); try { const response = await fetch('/api/realman-sdk', {cache: 'no-store'}); if (!response.ok) throw new Error('unavailable'); const data = await response.json(); el.textContent = data.status === 'sample' ? JSON.stringify(data.state, null, 2) : data.status; } catch (error) { el.textContent = 'unavailable'; } finally { setTimeout(pollRealmanSdk, 1000); } }
+pollRealmanSdk();

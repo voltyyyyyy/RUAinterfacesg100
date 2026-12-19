@@ -4,48 +4,6 @@
 and local simulation. See the [Mac setup guide](docs/mac.md) for requirements,
 the experimental live connection and its hardware dependencies.
 
-The RM65 simulator dashboard shows false-color Tabletop and Wrist images
-alongside the original MuJoCo overview. The physical operator dashboard
-continues to show the original camera feeds. For separate read-only live
-segmentation see [Camera perception](docs/perception.md).
-
-## Processed cameras for an agent
-
-On an Apple Silicon Mac with macOS 15+ double-click **Start Agent Cameras.command**.
-This launches a separate read-only simulator app. It skips hardware discovery,
-loads no physical driver and serves no operator dashboard. The default page
-shows the head view. Open [the wrist view](http://127.0.0.1:8797/?view=right_wrist)
-for the second image. Each page contains one MJPEG image with no overlay.
-
-The five colors represent background (navy), table (slate), arm (blue), hand
-(mint) and objects (orange). These are geometry labels. The default RM65 scene
-contains no workpiece. Use the twin simulator to see workpieces.
-
-- Run `bash "Start RUA.command" --agent --twin` to use the procedural twin
-  views `?view=left`, `?view=top` and `?view=right`.
-- With the simulation dependencies and Biyi wheel installed, run
-  `python -m skydive_interface.agent_camera --port 8797` on other platforms.
-- The only data endpoints are `/processed/{view}/stream`, `/snapshot` and
-  `/status` under the same prefix. The agent app has no raw, depth, control
-  or proxy routes. Failed segmentation blanks the image without an RGB fallback.
-- For local operator testing only, add `--operator-port 8798` to start the
-  normal dashboard on its own loopback port with the same simulated pose.
-  Keep this option off for isolated agent trials. A separate port and the
-  page's content security policy do not sandbox a browser that can navigate
-  freely. Restrict the agent to the processed origin and keep other robot
-  servers and dashboards out of its browser session.
-
-### Measure performance on the target Mac
-
-Run `bash "Start RUA.command" --benchmark --check` for a ten-minute test.
-Use `--seconds 15` for a smoke test or `--static` to test unchanged-pose
-caching. The default test varies simulated joint 1 while reading both streams
-concurrently. It reports FPS, skipped sequences and p50/p95 for masking,
-palette conversion, encoding and elapsed time from simulator pose timestamp to
-full JPEG arrival over loopback. This excludes browser painting and agent
-screenshot capture. With `--check` a result below 24 FPS or above 40 ms p95
-on either stream fails the run. Live segmentation requires a separate perception-only launch and a scene model.
-
 ## SkyDive prompt for simulation only
 
 Use this prompt only with the [RM65 + SG100 simulator](docs/sg100.md). The MuJoCo overview also appears during physical operation. Check the dashboard mode before using this prompt.
