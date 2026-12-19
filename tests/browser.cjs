@@ -41,6 +41,7 @@ async function exercise(page, url) {
     return frames.length === 3 && frames.every(img => img.naturalWidth > 0);
   });
 
+  assert.ok(await page.locator('#camera-look').isHidden());
   if (station) {
     assert.deepEqual(await page.locator('.cam-label span').allTextContents(),
       ['Simulated · Tabletop', 'Simulated · Wrist', 'Simulated · MuJoCo']);
@@ -185,6 +186,42 @@ async function exercise(page, url) {
     const size = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight]);
     assert.equal(size[0], width, 'Horizontal overflow at ' + width);
     if (width >= 1024) assert.equal(size[1], height, 'Vertical overflow at ' + width);
+  }
+
+  // Exercise the live RGB display using only the local simulator's static frames.
+  const caps = await (await page.request.get(url + '/api/capabilities')).json();
+  const liveState = await state();
+  caps.mode = liveState.mode = 'live';
+  caps.cameras[2].id = 'overview';
+  liveState.cameras.overview = liveState.cameras.right;
+  await page.route('**/api/capabilities', route => route.fulfill({ json: caps }));
+  await page.route('**/api/state', route => route.fulfill({ json: liveState }));
+  await page.route('**/api/camera/overview/stream', route => route.continue({
+    url: url + '/api/camera/right/stream',
+  }));
+  await page.setViewportSize({width: 1280, height: 720});
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => document.querySelectorAll('.camera img')[1]?.naturalWidth);
+  const filter = selector => page.locator(selector).evaluate(el => getComputedStyle(el).filter);
+  const top = '.camera:nth-child(2) img';
+  assert.match(await filter(top), /render-look/);
+  assert.equal(await filter('.camera:last-child img'), 'none');
+  await click('Enlarge Top camera');
+  await map.waitFor();
+  assert.equal(await filter('#probe-depth'), 'none');
+  assert.equal(await filter('#probe-rgb'), 'none');
+  assert.ok(await page.locator('#detail-look').isHidden());
+  await click('RGB');
+  assert.match(await filter('#enlarged'), /render-look/);
+  await page.locator('#detail-look').click();
+  assert.equal(await filter('#enlarged'), 'none');
+  await click('Close');
+  assert.equal(await filter(top), 'none');
+  await page.locator('#camera-look').click();
+  assert.match(await filter(top), /render-look/);
+  for (const width of [390, 360]) {
+    await page.setViewportSize({width, height: 800});
+    assert.ok(await page.evaluate(() => document.querySelector('#halt').getBoundingClientRect().right <= innerWidth));
   }
 
   // An asymmetric, joint-only adapter, with no cameras or reset and one preset.

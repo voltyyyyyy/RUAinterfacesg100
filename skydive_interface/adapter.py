@@ -39,6 +39,7 @@ class Arm(Model):
     joints: tuple[Joint, ...] = Field(min_length=1)
     gripper: bool = False
     cartesian: bool = False
+    max_step_deg: float | None = Field(default=None, gt=0)
 
 
 class Camera(Model):
@@ -61,6 +62,9 @@ class Capabilities(Model):
     arms: tuple[Arm, ...] = Field(min_length=1)
     cameras: tuple[Camera, ...] = ()
     reset: bool = False
+    ui_control: bool = False
+    single_step: bool = False
+    diagnostics: bool = False
     hold_timeout_ms: int = Field(default=450, gt=0)
     hold_repeat_ms: int = Field(default=200, gt=0)
     presets: dict[str, Preset] = Field(default={
@@ -92,6 +96,7 @@ class Position(Model):
 
 
 class Reading(Model):
+    blocked_directions: dict[int, Literal[-1, 1]] = Field(default_factory=dict)
     target: Position
     measured: Position
     ready: bool = True
@@ -111,6 +116,10 @@ class AdapterError(RuntimeError):
     """Raise with a short, operator-facing explanation when a request cannot run."""
 
 
+class JogRefused(AdapterError):
+    """A jog was declined without a device fault."""
+
+
 class RobotAdapter(ABC):
     """Synchronous adapter API. Each action updates the held target before returning."""
 
@@ -127,6 +136,12 @@ class RobotAdapter(ABC):
     @abstractmethod
     def stop(self, arm: str) -> None:
         """Cancel ongoing work for the specified arm. Must be idempotent."""
+
+    def moving(self, arm: str) -> bool:
+        return False
+
+    def end_hold(self, arm: str) -> None:
+        self.stop(arm)
 
     def set_gripper(self, arm: str, position_pct: float) -> None:
         """Accept an absolute opening percentage from 0 (closed) to 100 (open)."""

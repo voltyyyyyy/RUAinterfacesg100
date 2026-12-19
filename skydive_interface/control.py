@@ -12,7 +12,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 from pydantic import Field, model_validator
 
-from .adapter import AdapterError, Arm, Direction, Model, Position, Reading, RobotAdapter
+from .adapter import AdapterError, Arm, Direction, JogRefused, Model, Position, Reading, RobotAdapter
 
 log = logging.getLogger(__name__)
 
@@ -99,6 +99,7 @@ class ArmState(Model):
     rpy_deg: tuple[float, float, float] | None = None
     limit_joints: tuple[int, ...] = ()
     blocked_joints: tuple[int, ...] = ()
+    blocked_directions: dict[int, Literal[-1, 1]] = Field(default_factory=dict)
     grip_limit: Literal["min", "max"] | None = None
 
 
@@ -171,8 +172,13 @@ class Control:
                     pose = r.measured.cartesian
                     limits = [i for i, (x, spec) in enumerate(zip(r.target.joints_deg, arm.joints), 1)
                               if x <= spec.min_deg + 1e-6 or x >= spec.max_deg - 1e-6]
+                    directions = dict(r.blocked_directions)
+                    for i in limits:
+                        spec = arm.joints[i-1]
+                        directions[i] = -1 if r.target.joints_deg[i-1] <= spec.min_deg + 1e-6 else 1
                     result[arm.id] = ArmState(
-                        ready=r.ready, reason=r.reason, busy=arm.id in self.holds,
+                        blocked_directions=directions, blocked_joints=tuple(r.blocked_directions),
+                        ready=r.ready, reason=r.reason, busy=arm.id in self.holds or self.adapter.moving(arm.id),
                         holding=arm.id in self.holds, message=self.messages[arm.id],
                         measured=r.measured, target=r.target, limit_joints=limits,
                         grip_limit=None if grip is None else "min" if grip <= 0 else "max" if grip >= 100 else None,
@@ -199,8 +205,15 @@ class Control:
                 )
                 self.messages[arm.id] = message
                 return Result(arm=arm.id, accepted=False, target=r.target, message=message)
-            if target != before:
+            if target == before or r.blocked_directions.get(req.joint, 0) * req.delta_deg > 0:
+                message = f"J{req.joint} · No further travel in this direction"
+                self.messages[arm.id] = message
+                return Result(arm=arm.id, accepted=False, target=r.target, message=message)
+            try:
                 self.adapter.set_joint(arm.id, req.joint, target)
+            except JogRefused as exc:
+                self.messages[arm.id] = str(exc)
+                return Result(arm=arm.id, accepted=False, target=r.target, message=str(exc))
         elif isinstance(req, GripperStep):
             if not arm.gripper:
                 raise HTTPException(409, "This arm has no gripper")
@@ -221,8 +234,20 @@ class Control:
 
     def request(self, req: Step, hold=False) -> Result:
         with self.lock:
-            if req.arm in self.holds:
-                raise HTTPException(409, "Arm already has an active hold")
+            if req.arm in self.holds or (hold and self.adapter.moving(req.arm)):
+                raise HTTPException(409, "Arm already has an active jog")
+            caps = self.adapter.capabilities
+            if caps.single_step:
+                if hold or not isinstance(req, JointStep) or abs(req.delta_deg) not in {p.deg for p in caps.presets.values()}:
+                    raise HTTPException(422, "Choose a single joint step")
+                maximum = self.arm(req.arm).max_step_deg
+                if maximum is not None and abs(req.delta_deg) > maximum:
+                    raise HTTPException(422, f"Maximum step is {maximum:g}°")
+                if self.adapter.moving(req.arm):
+                    raise HTTPException(409, "Wait for the current move to finish")
+            elif caps.ui_control and isinstance(req, JointStep):
+                if abs(req.delta_deg) > (1 if hold else 10):
+                    raise HTTPException(422, "Maximum 1° per hold step or 10° per click")
             result = self._apply(req)
             if hold and result.accepted:
                 now = self.clock()
@@ -256,7 +281,10 @@ class Control:
             for arm in arms:
                 self.holds.pop(arm, None)
                 try:
-                    self.adapter.stop(arm)
+                    if hold_id:
+                        self.adapter.end_hold(arm)
+                    else:
+                        self.adapter.stop(arm)
                     self.messages[arm] = "Stopped"
                 except Exception:
                     log.exception("Could not stop %s", arm)
@@ -275,7 +303,7 @@ class Control:
                 now = self.clock()
                 if now >= job.expires:
                     reason = "Hold expired"
-                elif now < job.next_tick:
+                elif now < job.next_tick or self.adapter.moving(key):
                     continue
                 else:
                     try:
@@ -284,6 +312,12 @@ class Control:
                             job.next_tick = self.clock() + self.repeat
                             continue
                         reason = result.message
+                        if isinstance(job.request, JointStep) and self.adapter.capabilities.ui_control:
+                            # Already stationary at the limit. End the repeat lease
+                            # without sending a device stop or dropping joint feedback.
+                            self.holds.pop(key, None)
+                            self.messages[key] = reason
+                            continue
                     except (HTTPException, AdapterError) as exc:
                         reason = exc.detail if isinstance(exc, HTTPException) else str(exc)
                     except Exception:

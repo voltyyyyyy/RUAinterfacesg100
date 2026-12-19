@@ -725,3 +725,33 @@ dialog button { padding: 0 11px; }
   .station .axis-reading strong {font-size:11px}
 }
 button.overstep:disabled { opacity: .62; color: #be5425; cursor: not-allowed; border-style: dashed; }
+
+.preview #cameras { flex-basis: min(44vh, 34vw); max-height: none; }
+.preview .camera { background: #171411; border-color: #493f35; }
+.preview #mode { color: #ffad64; }
+
+.direct {
+  --bg: #100f0e; --card: #1b1917; --line: #39332d; --muted: #baafa4;
+  --ink: #fff9f1; --accent: #ff9c4c; --blue: #ff9c4c;
+}
+.direct .armbar { flex-wrap: wrap; }
+.direct .armbar button { padding-inline: 11px; }
+.direct .device-enable { background: #ff9c4c; color: #19120e; border-color: #ff9c4c; }
+.direct .device-retry { background: #2a241f; border-color: #51453b; }
+.direct .camera { background: #15120f; border-color: #453a32; }
+.direct #cameras { flex-basis: min(34vh, 28vw); }
+.direct .toolbar { flex-wrap: wrap; }
+.direct .presets button[aria-pressed='true'] { background:#ff9c4c; border-color:#ff9c4c; color:#19120e; }
+
+#camera-effects { position: absolute; width: 0; height: 0; pointer-events: none; }
+.render-look .live-rgb { filter: url("#render-look"); }
+.d405-wb { filter: url("#d405-wb"); }
+.render-look .d405-wb { filter: url("#d405-wb") url("#render-look"); }
+.camera-look { white-space: nowrap; font-size: 12px; padding: 0 10px; color: #f9ecdc; background: #251f19; border-color: #665343; }
+.camera-look[aria-pressed="true"] { color: #24160a; background: #ffab5c; border-color: #ffab5c; }
+.camera-look:hover:enabled { color: #fff7ed; background: #643919; border-color: #ffab5c; }
+dialog:has(#enlarged[hidden]) #detail-look { display: none; }
+@media (max-width: 660px) {
+  .header:has(#camera-look:not([hidden])) h1 { font-size: 0; gap: 0; }
+  .camera-look { padding-inline: 5px; font-size: 11px; }
+}
