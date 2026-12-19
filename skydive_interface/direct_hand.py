@@ -42,6 +42,7 @@ class NativeHand(SDK):
         lib.sg_native_open.argtypes = [C.c_char_p, C.c_int, C.c_char_p]
         lib.sg_native_open.restype = C.c_void_p
         lib.sg_native_set.argtypes = [C.c_void_p, C.c_int, C.c_float]
+        lib.sg_native_pose.argtypes = [C.c_void_p, C.POINTER(C.c_float)]
         lib.sg_native_read.argtypes = [C.c_void_p, C.POINTER(C.c_float)]
         lib.sg_native_start.argtypes = [C.c_void_p]
         lib.sg_native_close.argtypes = [C.c_void_p, C.c_int]
@@ -77,6 +78,10 @@ class NativeHand(SDK):
     def move(self, joint, target):
         if not self.started or not self.lib.sg_native_set(self.handle, joint, target[joint-1]):
             raise AdapterError("SG100 SDK rejected joint command")
+
+    def move_pose(self, angles):
+        if not self.started or not self.lib.sg_native_pose(self.handle, (C.c_float * 11)(*angles)):
+            raise AdapterError("SG100 SDK rejected hand pose")
 
     def release(self):
         if not self.started or not self.lib.sg_native_set(self.handle, -2, 0):

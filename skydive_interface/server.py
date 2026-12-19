@@ -25,6 +25,11 @@ class DeviceAction(Model):
     action: Literal["enable", "disable", "retry"]
 
 
+class HandGesture(Model):
+    arm: Literal["sg100"]
+    gesture: Literal["grasp", "relax"]
+
+
 class InputSource(Model):
     source: Literal["manual", "manus"]
 
@@ -102,6 +107,16 @@ def create_app(adapter: RobotAdapter | None = None, sg100_reader=None, realman_r
                 if command.action != "enable":
                     control.holds.pop(command.arm, None)
                 adapter.configure(command.arm, command.action)
+                control.messages[command.arm] = ""
+                return {"accepted": True}
+
+    if hasattr(adapter, "gesture") and "sg100" in control.arms:
+        @app.post("/api/hand/gesture")
+        def gesture(command: HandGesture):
+            with control.lock:
+                if adapter.moving(command.arm):
+                    raise HTTPException(409, "Wait for the current move to finish")
+                adapter.gesture(command.gesture)
                 control.messages[command.arm] = ""
                 return {"accepted": True}
 

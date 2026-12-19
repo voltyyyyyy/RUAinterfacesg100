@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 
-from skydive_interface.adapter import AdapterError
+from skydive_interface.adapter import AdapterError, JogRefused
 from skydive_interface.direct import ArmJSON, ArmSDK, Direct, Hand, create_app
 
 
@@ -31,6 +31,17 @@ class DirectTest(unittest.TestCase):
             self.assertEqual(client.post("/api/stop", json={"arm": "all"}).status_code, 200)
             for d in self.devices.values():
                 d.stop.assert_called_once()
+
+    def test_backbend_cannot_generate_negative_waypoint(self):
+        hand = Mock(limits=[(0, 90)] * 11)
+        hand.read.return_value = [-5] + [0] * 10
+        adapter = Direct({"sg100": hand}, True)
+        self.addCleanup(adapter.close)
+        with self.assertRaises(JogRefused):
+            adapter.set_joint("sg100", 1, 0)
+        hand.move.assert_not_called()
+        self.assertFalse(adapter.moving("sg100"))
+        self.assertTrue(adapter.read("sg100").ready)
 
     def test_device_enable_is_independent(self):
         factories = {"rm65": lambda: self.arm, "sg100": lambda: self.hand}

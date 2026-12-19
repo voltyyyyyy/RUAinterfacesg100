@@ -29,8 +29,9 @@ export class Cameras {
 
   configure(cameras, simulated, live) {
     // The SG100 overview stays in MuJoCo even when the physical cameras are live.
-    this.liveViews = new Set(live ? cameras.filter(c => c.id !== 'overview').map(c => c.id) : []);
-    this.look.hidden = !this.liveViews.size;
+    this.live = live;
+    this.renderViews = new Set(live ? cameras.filter(c => c.id !== 'overview' && c.id !== 'd405' && c.id !== 'd405_depth').map(c => c.id) : []);
+    this.look.hidden = !this.renderViews.size;
     document.body.classList.toggle('render-look', live && this.look.getAttribute('aria-pressed') === 'true');
     this.simulated = simulated;
     this.cameras = simulated ? cameras.map(camera => ({
@@ -51,9 +52,10 @@ export class Cameras {
     this.views = this.cameras.slice(start, start + pageSize).map(({ id, name, depth }) => {
       const button = $('#camera').content.firstElementChild.cloneNode(true);
       if (this.simulated) button.querySelector('.cam-label svg')?.remove();
+      button.classList.toggle('depth-grid', id === 'd405_depth');
       const img = button.querySelector('img');
-      img.classList.toggle('live-rgb', this.liveViews.has(id));
-      img.classList.toggle('d405-wb', id === 'd405' && this.liveViews.has(id));
+      img.classList.toggle('live-rgb', this.renderViews.has(id));
+      img.classList.toggle('d405-wb', id === 'd405' && this.live);
       button.querySelector('.cam-label span').textContent = name;
       button.setAttribute('aria-label', 'Enlarge ' + name);
       button.onclick = () => {
@@ -98,9 +100,9 @@ export class Cameras {
     this.expanded = img;
     $('#view-title').textContent = name;
     const canvas = $('#enlarged');
-    canvas.classList.toggle('live-rgb', this.liveViews.has(id));
+    canvas.classList.toggle('live-rgb', this.renderViews.has(id));
     canvas.classList.toggle('d405-wb', img.classList.contains('d405-wb'));
-    this.detailLook.hidden = !this.liveViews.has(id);
+    this.detailLook.hidden = !this.renderViews.has(id);
     const context = canvas.getContext('2d');
     // Reuse the displayed stream at its original resolution.
     const draw = () => {

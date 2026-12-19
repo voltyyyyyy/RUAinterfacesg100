@@ -19,7 +19,7 @@ static bool configure(SG100Device& d, const char* directory, int left) {
     return true;
 }
 
-static Hand_Control_t command(int joint, float degrees) {
+static Hand_Control_t command(int joint, float degrees, const float* pose = nullptr) {
     Hand_Control_t cmd{};
     for (int i=0; i<JOINT_COUNT; ++i) {
         auto& j = cmd.joints[i];
@@ -27,9 +27,9 @@ static Hand_Control_t command(int joint, float degrees) {
         // MODE_NULL reports motor turns. Keep inactive joints in zero-output
         // joint space so their feedback cannot be mistaken for motor turns.
         j.mode = joint == 0 ? MODE_NULL : MODE_JOINT_POSITION;
-        if (j.id == joint) {
+        if (pose || j.id == joint) {
             // Match SG100ControllerSetPositions for absolute joint angles.
-            j.position = degrees;
+            j.position = pose ? pose[i] : degrees;
             j.p = SG100_Quant::encodePid(10.0f);
             j.i = SG100_Quant::encodePid(0.0f);
             j.d = SG100_Quant::encodePid(0.05f);
@@ -129,6 +129,11 @@ extern "C" int sg_native_start(SG100Device* d) noexcept {
 
 extern "C" int sg_native_set(SG100Device* d, int joint, float degrees) noexcept {
     try { return d->SetHandControl(command(joint, degrees)); }
+    catch (...) { return 0; }
+}
+
+extern "C" int sg_native_pose(SG100Device* d, const float* pose) noexcept {
+    try { return d->SetHandControl(command(-2, 0, pose)); }
     catch (...) { return 0; }
 }
 

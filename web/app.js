@@ -1,3 +1,4 @@
+import { direction } from './rm65.js';
 import { Cameras } from './cameras.js';
 
 const paths = {
@@ -195,6 +196,8 @@ function makePanel(spec, index, caps) {
   const { id: arm, name } = spec;
   const station = caps.name === 'RM65 + SG100';
   const hand = station && arm === 'sg100';
+  const gesturesOnly = caps.single_step && arm === 'sg100';
+  const showDirections = caps.single_step && arm === 'rm65';
   const axisValues = [];
   let pending = false;
   let action = '';
@@ -221,7 +224,7 @@ function makePanel(spec, index, caps) {
 
   function units() {
     if (caps.ui_control) {
-      q('.units').textContent = caps.single_step || step.deg > 1 ? 'Single step 虚拟的' : 'Hold to repeat';
+      q('.units').textContent = caps.single_step || step.deg > 1 ? '单步' : 'Hold to repeat';
       return;
     }
     q('.units').textContent = (cartesian && !station ? step.mm + ' mm · ' : '') +
@@ -237,7 +240,7 @@ function makePanel(spec, index, caps) {
     const amount = kind === 'gripper' && delta == null ? payload.position_pct + '%' :
       payload.distance_mm ? payload.distance_mm + ' mm' :
       (delta > 0 ? '+' : '') + delta + (kind === 'gripper' ? '%' : '°');
-    action = '#' + id + ' ' + label + ' ' + amount;
+    action = gesturesOnly ? b.textContent : '#' + id + ' ' + label + ' ' + amount;
     pending = true;
     q('[role=status]').textContent = action + ' · Sending';
     el.querySelector('.last-step')?.classList.remove('last-step');
@@ -294,6 +297,7 @@ function makePanel(spec, index, caps) {
       }
       b.append(icon(sign > 0 ? 'plus' : 'minus'));
       const effect = sign > 0 ? joint?.positive_label : joint?.negative_label;
+      if (showDirections) b.append(element('span', 'effect', '待反馈'));
       if (effect) {
         b.title = effect;
         b.setAttribute('aria-description', effect);
@@ -304,7 +308,7 @@ function makePanel(spec, index, caps) {
     parent.append(row);
     if ((!station && !caps.single_step) || !joint) return update;
     const buttons = [...row.querySelectorAll('button')];
-    return (goal, actual, limited) => {
+    return (goal, actual, limited, angles) => {
       update(goal, actual, limited);
       buttons.forEach((b, i) => {
         const remaining = i ? joint.max_deg - goal : goal - joint.min_deg;
@@ -313,6 +317,12 @@ function makePanel(spec, index, caps) {
         b.classList.toggle('overstep', blocked);
         b.title = blocked ? step.deg + '° exceeds range · ' +
           format(Math.max(0, remaining), '°') + ' available' : b.getAttribute('aria-label');
+        if (showDirections) {
+          const [hint, detail] = direction(angles, params.joint, i ? step.deg : -step.deg);
+          b.querySelector('.effect').textContent = hint;
+          if (!blocked) b.title = detail;
+          b.setAttribute('aria-label', label + (i ? ' 正转 ' : ' 反转 ') + hint);
+        }
         b.setAttribute('aria-description', b.title);
       });
     };
@@ -366,13 +376,18 @@ function makePanel(spec, index, caps) {
     q('.joints').before(q('.gripper'));
     grid.classList.add('fingers');
   }
-  const joints = spec.joints.map((joint, i) => {
+  if (showDirections) {
+    q('.joints').classList.add('directions');
+    q('.joints h3').textContent = '关节减角 / 加角 · 法兰预计主方向（基座系）';
+  }
+  const joints = gesturesOnly ? [] : spec.joints.map((joint, i) => {
     if (hand && [0,3,6,8].includes(i)) {
       grid = element('section', 'finger');
       grid.append(element('h4', '', joint.name.split(' ')[0]));
       q('.fingers').append(grid);
     }
-    const render = adjust(grid, joint.name, 'joint', { joint: i + 1 }, joint);
+    const axis = ['底座', '肩部', '肘部', '前臂', '腕部', '法兰'][i];
+    const render = adjust(grid, showDirections ? joint.name + ' ' + axis : joint.name, 'joint', { joint: i + 1 }, joint);
     if (hand) grid.lastElementChild.querySelector('.label').textContent =
       'J' + (i + 1) + ' · ' + joint.name.split(' ')[1];
     return render;
@@ -434,6 +449,19 @@ function makePanel(spec, index, caps) {
     q('.modes').remove();
     q('.toggle').remove();
     q('.cartesian').remove();
+  }
+
+  if (gesturesOnly) {
+    q('.toolbar').remove();
+    const area = q('.joints');
+    area.className = 'hand-actions';
+    area.replaceChildren(element('h3', '', '灵巧手 · 整手控制'));
+    const row = element('div', 'gesture-row');
+    area.append(row);
+    for (const [gesture, label] of [['grasp', '抓握'], ['relax', '放松']]) {
+      button(row, label, 'hand/gesture', () => ({gesture}), false).textContent = label;
+    }
+    area.append(element('p', '', '放松会主动张开手指。两个动作结束后均卸力，不持续夹持。'));
   }
 
   let grip;
@@ -536,9 +564,9 @@ function makePanel(spec, index, caps) {
     axisValues.forEach((show,i) => show(target?.cartesian?.position_mm[i], measured?.cartesian?.position_mm[i]));
     const blocked = new Set([...(state.limit_joints ?? []), ...(state.blocked_joints ?? [])]);
     joints.forEach((render, i) => render(
-      target?.joints_deg[i], measured?.joints_deg[i], blocked.has(i + 1)));
+      target?.joints_deg[i], measured?.joints_deg[i], blocked.has(i + 1), measured?.joints_deg));
     const limit = q('.status .limit');
-    limit.hidden = !blocked.size;
+    limit.hidden = gesturesOnly || !blocked.size;
     limit.textContent = Array.from(blocked, n => spec.joints[n - 1]?.name).join(', ') + ' limit';
     limit.title = limit.textContent;
     if (hand && blocked.size) limit.textContent = blocked.size + ' at range boundary';
@@ -660,7 +688,7 @@ function initialize(caps) {
   document.body.classList.toggle('station', caps.name === 'RM65 + SG100');
   fitStation();
   document.body.classList.toggle('direct', !!caps.ui_control);
-  if (caps.single_step) $('footer span').textContent = 'One click per move · Wait for feedback · Esc stops and disables all devices';
+  if (caps.single_step) $('footer span').textContent = '单次点击执行 · 等待反馈 · Esc 停止并禁用所有设备';
   else if (caps.ui_control) $('footer span').textContent = 'Hold to repeat up to 1° · Larger steps run once · Esc stops all';
   $('#diagnostics').hidden = !caps.diagnostics || caps.mode === 'live';
   document.body.classList.toggle('preview', caps.name.startsWith('Preview · '));

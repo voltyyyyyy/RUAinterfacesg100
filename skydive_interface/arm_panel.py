@@ -88,6 +88,43 @@ class ArmPanel(Direct):
                 self._fault(arm, str(exc))
                 raise AdapterError(f"{arm.upper()} command failed. Check controller") from exc
 
+    # SDK V3 logical angles, before the SDK applies left/right motor signs.
+    # Unlike the simulation, V3 uses positive flexion for middle PIP (J7).
+    # Keep index lateral off its 0° stop during flexion and after unloading.
+    poses = {
+        "grasp": (90, -70, 55, -2, 85, 65, 85, 65, 0, 85, 65),
+        "relax": (80, -110, 0, -2, 0, 0, 0, 0, 0, 0, 0),
+    }
+
+    def gesture(self, name):
+        arm = "sg100"
+        with self.lock:
+            if arm not in self.armed or arm in self.faults or arm in self.targets:
+                raise JogRefused("SG100 unavailable or busy")
+            self.lease.check()
+            pose = self.poses[name]
+            for j, angle in zip(self.arms[arm].joints, pose, strict=True):
+                if not j.min_deg <= angle <= j.max_deg:
+                    raise JogRefused(f"{j.name} outside SDK range")
+            # Keep every interpolated command inside the SDK limits.
+            measured = self.sample(arm)
+            origin = [max(j.min_deg, x) for j, x in zip(
+                self.arms[arm].joints, measured, strict=True)]
+            self.last_poll[arm] = time.monotonic()
+            goal = dict(enumerate(pose))
+            self.targets[arm] = goal
+            self.messages.pop(arm, None)
+            try:
+                # A finger at -8° to -10° cannot reach the first positive
+                # waypoint under the 8° lead cap. Request only the legal
+                # starting pose once, then let feedback gate all further travel.
+                if name == "grasp" and measured != origin:
+                    self.devices[arm].move_pose(origin)
+                Thread(target=self._monitor, args=(arm, goal, origin, pose), daemon=True).start()
+            except Exception as exc:
+                self._fault(arm, str(exc))
+                raise AdapterError("SG100 gesture failed") from exc
+
     def _fault(self, arm, reason):
         self.messages[arm] = reason
         self.faults.add(arm)
@@ -96,11 +133,21 @@ class ArmPanel(Direct):
         finally:
             self.armed.discard(arm)
 
-    def _monitor(self, arm, goal, origin):
+    def _monitor(self, arm, goal, origin, pose=None):
         i, angle = next(iter(goal.items()))
         started = time.monotonic()
+        interval = .025 if arm == "sg100" else .04
+        if pose is not None:
+            interval = .01
+            travel = [end - x for x, end in zip(origin, pose, strict=True)]
+            duration = max(.3, max(map(abs, travel)) / 60)
+            elapsed = 0.
+            previous = last_advance = started
+            waypoint = origin
+            remaining = list(map(abs, travel))
+            progressed = [started] * len(pose)
         while True:
-            time.sleep(.025 if arm == "sg100" else .04)
+            time.sleep(interval)
             with self.lock:
                 if self.targets.get(arm) is not goal:
                     return
@@ -110,6 +157,46 @@ class ArmPanel(Direct):
                     if now - self.last_poll[arm] > .6 or now - started > 8:
                         raise AdapterError("Jog timed out")
                     q = self.sample(arm)
+                    if pose is not None:
+                        now = time.monotonic()
+                        if now - self.last_poll[arm] > .6 or now - started > 8:
+                            raise AdapterError("Gesture timed out")
+                        # One smoothstep curve for all fingers. Drop lost time on
+                        # slow reads or contact so we never jump ahead to catch up.
+                        dt = min(now - previous, .035)
+                        previous = now
+                        error = max(abs(x - y) for x, y in zip(q, waypoint))
+                        # A short-travel joint may stall without ever hitting the lead cap.
+                        for k, x in enumerate(q):
+                            gap = abs(pose[k] - x)
+                            if abs(waypoint[k] - x) <= 2 or gap <= remaining[k] - .5:
+                                remaining[k] = gap
+                                progressed[k] = now
+                        if elapsed == duration and error <= 2:
+                            self.messages[arm] = "已到位 · 已卸力"
+                        elif now - min(last_advance, min(progressed)) >= .6:
+                            self.messages[arm] = "未到位 · 已停止并卸力"
+                        elif error > 10:
+                            self.messages[arm] = "跟随偏差过大 · 已停止并卸力"
+                        elif elapsed < duration:
+                            next_time = min(duration, elapsed + dt)
+                            t = next_time / duration
+                            blend = t * t * (3 - 2 * t)
+                            target = [x + d * blend for x, d in zip(origin, travel)]
+                            if next_time == duration:
+                                target = list(pose)
+                            # Bound the lead for every joint, including stalled ones.
+                            if max(abs(x - y) for x, y in zip(q, target)) <= 8:
+                                self.devices[arm].move_pose(target)
+                                waypoint = target
+                                elapsed = next_time
+                                last_advance = now
+                            continue
+                        else:
+                            continue
+                        self.devices[arm].release()
+                        self.targets.pop(arm)
+                        return
                     if arm == "sg100":
                         # The SDK repeats the target until replaced. End the
                         # single jog without inferring limits from position error.
